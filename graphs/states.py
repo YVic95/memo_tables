@@ -23,6 +23,8 @@ class InitialRuleState(TypedDict):
     canonical_rule_id: uuid.UUID
     word_category_id: uuid.UUID
     word_category_slug: Optional[str]
+    secondary_word_category_id: NotRequired[uuid.UUID | None]
+    secondary_word_category_slug: NotRequired[Optional[str]]
     grammar_rule_id: uuid.UUID
     translated_name: str
     translated_description: str
@@ -36,6 +38,8 @@ class GenerateTableState(TypedDict):
     rule_name: Optional[str]
     rule_description: Optional[str]
     word_category_slug: Optional[str]
+    secondary_word_category_id: NotRequired[uuid.UUID | None]
+    secondary_word_category_slug: NotRequired[Optional[str]]
     general_tables: NotRequired[list[dict]]
     should_fragment: Optional[bool]
     fragmented_tables: Optional[list[dict]]
