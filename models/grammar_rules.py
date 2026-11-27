@@ -5,6 +5,7 @@
 # - description (text, nullable)
 # - language_id (UUID, foreign key to languages.id, not null)
 # - word_category_id (UUID, foreign key to word_categories.id, not null)
+# - secondary_word_category_id (UUID, foreign key to word_categories.id, nullable)
 # - canonical_rule_id (UUID, foreign key to canonical_rules.id, not null)
 #
 # The relation is many-to-one: one catalog entry can back several rules, at
@@ -24,6 +25,7 @@ class GrammarRule(Base):
     description = Column(Text, nullable=True)
     language_id = Column(UUID(as_uuid=True), ForeignKey("languages.id"), nullable=False)
     word_category_id = Column(UUID(as_uuid=True), ForeignKey("word_categories.id"), nullable=False)
+    secondary_word_category_id = Column(UUID(as_uuid=True), ForeignKey("word_categories.id"), nullable=True)
     canonical_rule_id = Column(UUID(as_uuid=True), ForeignKey("canonical_rules.id"), nullable=False)
 
     __table_args__ = (
