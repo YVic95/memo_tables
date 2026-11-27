@@ -145,9 +145,14 @@ def get_all_canonical_rules_for_pair(
     def _order(column):
         return column.desc() if descending else column.asc()
 
+    SecondaryCategory = aliased(WordCategory)
     query = (
-        db.query(CanonicalRule, WordCategory.name)
+        db.query(CanonicalRule, WordCategory.name, SecondaryCategory.name)
         .join(WordCategory, WordCategory.id == CanonicalRule.word_category_id)
+        .outerjoin(
+            SecondaryCategory,
+            SecondaryCategory.id == CanonicalRule.secondary_word_category_id,
+        )
         .filter(
             CanonicalRule.native_language_id == native_language_id,
             CanonicalRule.target_language_id == target_language_id,
@@ -195,9 +200,10 @@ def get_all_canonical_rules_for_pair(
             "level": rule.level,
             "position": rule.position,
             "category_name": category_name,
+            "secondary_category_name": secondary_category_name,
             "is_active": rule.is_active,
         }
-        for rule, category_name in rows
+        for rule, category_name, secondary_category_name in rows
     ]
 
 def get_canonical_rule_categories_for_pair(
@@ -259,6 +265,7 @@ def _validate_rule_fields(
     level: str,
     slug: str,
     exclude_rule_id: uuid.UUID | None = None,
+    secondary_word_category_id: uuid.UUID | None = None,
 ) -> tuple[str, str]:
     """
         Validate editable rule fields, returning the normalized (level, slug).
@@ -291,6 +298,16 @@ def _validate_rule_fields(
     if not category_exists:
         raise ValueError("Selected word category does not exist")
 
+    if secondary_word_category_id is not None:
+        secondary_exists = (
+            db.query(WordCategory.id)
+            .filter(WordCategory.id == secondary_word_category_id)
+            .first()
+            is not None
+        )
+        if not secondary_exists:
+            raise ValueError("Selected secondary word category does not exist")
+
     return level, slug
 
 
@@ -304,6 +321,7 @@ def create_canonical_rule(
     name: str,
     description: str,
     slug: str,
+    secondary_word_category_id: uuid.UUID | None = None,
 ) -> CanonicalRule:
     """
         Create an active catalog entry for the pair
@@ -315,6 +333,7 @@ def create_canonical_rule(
         word_category_id=word_category_id,
         level=level,
         slug=slug,
+        secondary_word_category_id=secondary_word_category_id,
     )
 
     last_position = (
@@ -331,6 +350,7 @@ def create_canonical_rule(
         native_language_id=native_language_id,
         target_language_id=target_language_id,
         word_category_id=word_category_id,
+        secondary_word_category_id=secondary_word_category_id,
         level=level,
         name=name.strip(),
         description=description.strip(),
@@ -413,6 +433,7 @@ def update_canonical_rule(
     name: str,
     description: str,
     slug: str,
+    secondary_word_category_id: uuid.UUID | None = None,
 ) -> CanonicalRule | None:
 
     rule = get_canonical_rule_by_id(db, rule_id)
@@ -427,9 +448,11 @@ def update_canonical_rule(
         level=level,
         slug=slug,
         exclude_rule_id=rule.id,
+        secondary_word_category_id=secondary_word_category_id,
     )
 
     rule.word_category_id = word_category_id
+    rule.secondary_word_category_id = secondary_word_category_id
     rule.level = level
     rule.name = name.strip()
     rule.description = description.strip()
