@@ -50,7 +50,7 @@
                 <td>{{ rule.slug }}</td>
                 <td>{{ rule.level }}</td>
                 {# <td>{{ rule.position }}</td> #}
-                <td>{{ rule.category_name }}</td>
+                <td>{{ rule.category_name }}{% if rule.secondary_category_name %} <span class="status-badge status-badge-active" title="Secondary category">{{ rule.secondary_category_name }}</span>{% endif %}</td>
                 <td>
                     <span class="status-badge {{ 'status-badge-active' if rule.is_active else 'status-badge-inactive' }}">
                         {{ 'Active' if rule.is_active else 'Inactive' }}

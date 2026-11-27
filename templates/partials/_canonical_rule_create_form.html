@@ -30,6 +30,16 @@
                 {% endfor %}
             </select>
         </div>
+
+        <div class="form-group">
+            <label for="canonical-rule-secondary-category">Secondary category</label>
+            <select id="canonical-rule-secondary-category" name="secondary_word_category_id" class="form-select">
+                <option value="">none</option>
+                {% for category in word_categories %}
+                <option value="{{ category.id }}">{{ category.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
     </div>
 
     <div class="language-form-row">
