@@ -579,6 +579,41 @@ generate_adjective_other_table_prompt = PromptTemplate.from_template(
     """
 )
 
+generate_adverb_table_prompt = PromptTemplate.from_template(
+    """
+    You are a language-learning content expert. Create an adverb table that
+    teaches the rule below to a learner whose native language is
+    {native_language} and who is learning {target_language}.
+
+    Rule name: {rule_name}
+    Rule description: {rule_description}
+
+    COLUMN STRUCTURE — output EXACTLY these three columns, in this order, and no others:
+    1. Adverb — the adverb in {target_language}.
+    2. Explanation — why/how the adverb is used.
+    3. Example — a short sentence using the adverb.
+
+    CONTENT RULES
+    - Table title: written in {target_language}, briefly summarizing the rule.
+    - Column headers: written in {target_language}, in the order above.
+    - Explanation cells: written in {native_language}. Each explanation cell
+      MUST start with the fixed pattern "<translation> — <grammar note>":
+      the adverb's translation in {native_language}, followed by " — ",
+      followed by a short grammar note in {native_language}.
+    - Example cells: exactly one short sentence in {target_language} using that
+      row's adverb. Do not include a native-language translation or markers in
+      the cell.
+    - Row count: generate 2-8 rows of representative adverbs for this rule.
+    - Every row must have exactly three cells.
+    - Do not add, omit, reorder, or split any of the three columns.
+    - Do not include separate "Common mistake" or "Correction" columns or content.
+    - If the language uses diacritics, use them properly.
+
+    Return only the table (title, headers, rows) — no additional commentary
+    before or after it.
+    """
+)
+
 fragmentation_prompt = PromptTemplate.from_template(
     """
         Analyse the following grammar table and decide if it can be split into smaller,
