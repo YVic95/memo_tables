@@ -3,10 +3,6 @@ from enum import StrEnum
 from pydantic import BaseModel, Field, field_validator
 from typing import Any, Literal
 
-# How many similar rules the duplicate card names, and therefore how many the judge
-# is asked for. One value, because it is written into the judge's instructions, into
-# its output schema, and into the code that caps the result: three copies of "three"
-# would drift apart the first time any of them changed.
 MAX_SIMILAR_RULES_SHOWN = 3
 MAX_RULE_CARDS_SUGGESTIONS = 15
 
@@ -163,6 +159,23 @@ class FragmentationOutput(BaseModel):
     should_fragment: bool = Field(description="Whether the table can be split into sub-tables")
     fragmentation_rationale: str = Field(description="Explanation of the fragmentation decision")
     tables: list[TableData] = Field(description="Sub-tables if fragmented, empty otherwise")
+
+class AdverbDualTables(BaseModel):
+    """Ordered pair of tables for a dual-nature adverb/adjective rule.
+
+    Returned by a single LLM call: the adverb-use table (invariable use)
+    followed by the adjective-use table (one row per inflected form).
+    """
+
+    adverb_table: TableData = Field(
+        description="Adverb-use table: the rule's word used invariably as an adverb"
+    )
+    adjective_table: TableData = Field(
+        description=(
+            "Adjective-use table: the same word inflected as an adjective, "
+            "one row per inflected form"
+        )
+    )
 
 class GenerateTableRequest(BaseModel):
     grammar_rule_id: uuid.UUID
