@@ -11,6 +11,7 @@ from graphs.prompts import (
     generate_adjective_gender_table_prompt,
     generate_adjective_number_table_prompt,
     generate_adjective_other_table_prompt,
+    generate_adverb_table_prompt,
     generate_noun_table_prompt,
     generate_verb_table_prompt,
 )
@@ -18,6 +19,7 @@ from graphs.states import GenerateTableState
 from graphs.table_validators import (
     validate_adjective_other_table,
     validate_adjective_pair_table,
+    validate_adverb_table,
     validate_noun_table,
 )
 
@@ -55,6 +57,7 @@ class CategoryConfig:
     layout_field: str | None = None
     layout_validator: TableValidator | None = None
     layout_routes: Mapping[str, LayoutPolicy] = field(default_factory=dict)
+    never_fragments: bool = False
 
 
 def adjective_rule_text(state: GenerateTableState) -> dict[str, str]:
@@ -89,6 +92,11 @@ def adjective_avoid_phrases(entry_table: TableData) -> dict[str, str]:
 
 CATEGORY_CONFIG: dict[str, CategoryConfig] = {
     "verb": CategoryConfig(prompt=generate_verb_table_prompt),
+    "adverb": CategoryConfig(
+        prompt=generate_adverb_table_prompt,
+        validator=validate_adverb_table,
+        never_fragments=True,
+    ),
     "noun": CategoryConfig(
         prompt=generate_noun_table_prompt,
         validator=validate_noun_table,
