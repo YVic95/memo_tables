@@ -22,9 +22,8 @@ def get_secondary_category_refs(
     """Resolve the nullable secondary word category of a rule object.
 
     Dual-nature rules (e.g. mucho/mismo -> adjective) carry a nullable
-    secondary_word_category_id FK. Read getattr-safe so callers work both
-    before the secondary_word_category_id column migration lands and after.
-    Returns the (id, slug) pair; (None, None) when no secondary is set.
+    secondary_word_category_id FK. Returns the (id, slug) pair;
+    (None, None) when no secondary is set.
     """
     secondary_id = getattr(holder, "secondary_word_category_id", None)
     if secondary_id is None:
@@ -39,6 +38,7 @@ def create_grammar_rule(
     language_id: uuid.UUID,
     word_category_id: uuid.UUID,
     canonical_rule_id: uuid.UUID,
+    secondary_word_category_id: uuid.UUID | None = None,
 ) -> GrammarRule:
     rule = GrammarRule(
         id=uuid4(),
@@ -46,6 +46,7 @@ def create_grammar_rule(
         description=description,
         language_id=language_id,
         word_category_id=word_category_id,
+        secondary_word_category_id=secondary_word_category_id,
         canonical_rule_id=canonical_rule_id,
     )
     db.add(rule)
