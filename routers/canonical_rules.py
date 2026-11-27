@@ -84,6 +84,14 @@ def _rules_list_context(
         "dir": direction or "",
     }
 
+def _parse_secondary_category_id(value: str | None) -> uuid.UUID | None:
+    """Nullable secondary category: empty/'none' means no secondary."""
+    if not value:
+        return None
+    normalized = value.strip().lower()
+    if normalized in ("", "none", "null"):
+        return None
+    return uuid.UUID(value)
 def _resolve_language_pair(db: Session, pair_id: str) -> dict | None:
     if not pair_id:
         return None
@@ -373,6 +381,7 @@ async def update_canonical_rule_route(
     name: Annotated[str | None, Form()] = None,
     description: Annotated[str | None, Form()] = None,
     slug: Annotated[str | None, Form()] = None,
+    secondary_word_category_id: Annotated[str | None, Form()] = None,
     filter_level: Annotated[str, Form()] = "",
     filter_category: Annotated[str, Form()] = "",
     filter_status: Annotated[str, Form()] = "",
@@ -391,6 +400,11 @@ async def update_canonical_rule_route(
         return error("Invalid word category.")
 
     try:
+        secondary_category_id = _parse_secondary_category_id(secondary_word_category_id)
+    except ValueError:
+        return error("Invalid secondary word category.")
+
+    try:
         rule = update_canonical_rule(
             db,
             rule_id=rule_id,
@@ -399,6 +413,7 @@ async def update_canonical_rule_route(
             name=name,
             description=description,
             slug=slug,
+            secondary_word_category_id=secondary_category_id,
         )
     except ValueError as e:
         return error(str(e))
@@ -478,6 +493,7 @@ async def create_canonical_rule_route(
     user: Annotated[dict, Depends(require_admin)],
     db: Annotated[Session, Depends(get_db)],
     pair_id: Annotated[str, Form()] = "",
+    secondary_word_category_id: Annotated[str, Form()] = "",
     filter_level: Annotated[str, Form()] = "",
     filter_category: Annotated[str, Form()] = "",
     filter_status: Annotated[str, Form()] = "",
@@ -494,6 +510,11 @@ async def create_canonical_rule_route(
         return _form_error_response(request, "Language pair not found.", RULE_FORM_ERROR_TARGET)
 
     try:
+        secondary_category_id = _parse_secondary_category_id(secondary_word_category_id)
+    except ValueError:
+        return _form_error_response(request, "Invalid secondary word category.", RULE_FORM_ERROR_TARGET)
+
+    try:
         create_canonical_rule(
             db,
             native_language_id=pair["native_language_id"],
@@ -503,6 +524,7 @@ async def create_canonical_rule_route(
             name=name,
             description=description,
             slug=slug,
+            secondary_word_category_id=secondary_category_id,
         )
     except ValueError as e:
         return _form_error_response(request, str(e), RULE_FORM_ERROR_TARGET)
