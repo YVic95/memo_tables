@@ -4,8 +4,14 @@ from graphs.category_table_config import (
     CategoryConfig,
 )
 from graphs.llm import llm
-from graphs.models import AdjectiveTableLayoutClassification, TableData
+from graphs.models import (
+    AdverbDualTables,
+    AdjectiveTableLayoutClassification,
+    TableData,
+)
+from graphs.prompts import generate_adverb_dual_table_prompt
 from graphs.states import GenerateTableState
+from graphs.table_validators import validate_adverb_dual_tables
 
 
 def _invoke_table_prompt(
@@ -81,6 +87,63 @@ def _apply_adjective_titles(
             tables[index] = table.model_copy(update={"title": f"{rule_name} by number"})
         elif value == "adj_agreement_gender":
             tables[index] = table.model_copy(update={"title": f"{rule_name} by gender"})
+
+
+def is_dual_adverb_rule(state: GenerateTableState) -> bool:
+    """Whether this adverb rule needs the dual two-table branch.
+
+    The trigger is the secondary word category (nullable
+    secondary_word_category_id)
+    """
+    if state.get("word_category_slug") != "adverb":
+        return False
+    return bool(
+        state.get("secondary_word_category_slug")
+        or state.get("secondary_word_category_id")
+    )
+
+
+def _apply_adverb_dual_titles(
+    tables: tuple[TableData, TableData], rule_name: str | None
+) -> tuple[TableData, TableData]:
+    """Derive the distinguished dual titles from the rule name.
+
+    T1 "<rule> as adverb" (invariable use), T2 "<rule> as adjective" (one row
+    per inflected form).
+    """
+    name = (rule_name or "").strip()
+    if not name:
+        return tables
+    adverb_table, adjective_table = tables
+    return (
+        adverb_table.model_copy(update={"title": f"{name} as adverb"}),
+        adjective_table.model_copy(update={"title": f"{name} as adjective"}),
+    )
+
+
+def _generate_adverb_dual_tables(
+    state: GenerateTableState,
+) -> tuple[TableData, TableData]:
+    """Generate the ordered dual pair from a single LLM call.
+
+    One structured-output call returns both 3-column tables (adverb-use,
+    then adjective-use); both are validated as adverb tables plus the dual
+    pair rules. The pair IS the split — callers must not fragment further.
+    """
+    chain = generate_adverb_dual_table_prompt | llm.with_structured_output(
+        AdverbDualTables
+    )
+    result = chain.invoke({
+        "native_language": state["native_language"],
+        "target_language": state["target_language"],
+        "rule_name": state["rule_name"],
+        "rule_description": state["rule_description"] or "",
+    })
+    tables = _apply_adverb_dual_titles(
+        (result.adverb_table, result.adjective_table), state.get("rule_name")
+    )
+    validate_adverb_dual_tables(tables)
+    return tables
 
 
 def _generate_from_classifier(
