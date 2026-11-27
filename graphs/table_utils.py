@@ -52,6 +52,17 @@ ADJECTIVE_FRAGMENT_TITLE_SEPARATOR = " — "
 # Other-rules tables (demonstrative, possessive, superlative, ...) are a
 # single 4-column table: adjective, translation, explanation, example.
 ADJECTIVE_OTHER_COLUMN_COUNT = 4
+# Adverb tables are a single 3-column table: adverb, explanation, example.
+ADVERB_COLUMN_COUNT = 3
+ADVERB_COLUMNS = {
+    "form": 0,
+    "explanation": 1,
+    "example": 2,
+}
+# Separator between the native-language translation and the grammar note in
+# adverb explanation cells ("<translation> — <grammar note>"). Shared by the
+# adverb prompt prose and validate_adverb_table so the two cannot drift apart.
+ADVERB_EXPLANATION_SEPARATOR = " — "
 ADJECTIVE_OTHER_COLUMNS = {
     "form": 0,
     "translation": 1,
