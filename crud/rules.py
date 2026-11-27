@@ -16,6 +16,22 @@ def get_word_category_by_id(db: Session, category_id: uuid.UUID) -> WordCategory
 def get_word_category_by_slug(db: Session, slug: str) -> WordCategory | None:
     return db.query(WordCategory).filter(WordCategory.slug == slug).first()
 
+def get_secondary_category_refs(
+    db: Session, holder: object
+) -> tuple[uuid.UUID | None, str | None]:
+    """Resolve the nullable secondary word category of a rule object.
+
+    Dual-nature rules (e.g. mucho/mismo -> adjective) carry a nullable
+    secondary_word_category_id FK. Read getattr-safe so callers work both
+    before the secondary_word_category_id column migration lands and after.
+    Returns the (id, slug) pair; (None, None) when no secondary is set.
+    """
+    secondary_id = getattr(holder, "secondary_word_category_id", None)
+    if secondary_id is None:
+        return None, None
+    secondary = get_word_category_by_id(db, secondary_id)
+    return secondary_id, (secondary.slug if secondary else None)
+
 def create_grammar_rule(
     db: Session,
     title: str,

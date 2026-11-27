@@ -1,5 +1,5 @@
 from crud.canonical_rules import get_canonical_rule_by_id
-from crud.rules import get_word_category_by_id
+from crud.rules import get_secondary_category_refs, get_word_category_by_id
 from graphs.states import InitialRuleState
 
 
@@ -16,9 +16,14 @@ def copy_canonical_category_node(state: InitialRuleState) -> InitialRuleState:
         )
 
     category = get_word_category_by_id(state["db"], canonical_rule.word_category_id)
+    secondary_category_id, secondary_slug = get_secondary_category_refs(
+        state["db"], canonical_rule
+    )
 
     return {
         **state,
         "word_category_id": canonical_rule.word_category_id,
         "word_category_slug": category.slug if category else None,
+        "secondary_word_category_id": secondary_category_id,
+        "secondary_word_category_slug": secondary_slug,
     }
