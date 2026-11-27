@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 from langgraph.graph import StateGraph, START, END
+from graphs.category_table_config import CATEGORY_CONFIG
 from graphs.models import AdjectiveTableLayout
 from graphs.states import GenerateTableState
 from graphs.nodes.fetch_rule_category_node import fetch_rule_category_node
@@ -31,6 +32,10 @@ def route_by_category(state: GenerateTableState) -> str:
 def route_after_table(state: GenerateTableState) -> str:
     tables = state.get("general_tables") or []
     if not tables:
+        return END
+    
+    config = CATEGORY_CONFIG.get(state.get("word_category_slug") or "")
+    if config is not None and config.never_fragments:
         return END
     table = tables[0]
     if state.get("word_category_slug") == "adjective":

@@ -17,6 +17,7 @@ from graphs.prompts import (
     generate_adjective_gender_table_prompt,
     generate_adjective_number_table_prompt,
     generate_adjective_other_table_prompt,
+    generate_adverb_table_prompt,
     generate_noun_table_prompt,
     generate_table_prompt,
     generate_verb_table_prompt,
@@ -88,7 +89,7 @@ class TestGenerateCategoryTableNode:
         assert prompt == generate_verb_table_prompt.format(**PROMPT_VARIABLES)
         assert result["general_tables"] == [NOUN_GENDER_TABLE.model_dump()]
 
-    @pytest.mark.parametrize("word_category_slug", ["adverb", "pronoun", "unknown"])
+    @pytest.mark.parametrize("word_category_slug", ["pronoun", "unknown"])
     def test_unregistered_slug_falls_back_to_generic_prompt(
         self, monkeypatch, word_category_slug
     ):
@@ -99,6 +100,70 @@ class TestGenerateCategoryTableNode:
         )
 
         assert prompt == generate_table_prompt.format(**PROMPT_VARIABLES)
+
+
+ADVERB_TABLE = TableData(
+    title="Los adverbios",
+    headers=["Adverbio", "Explicación", "Ejemplo"],
+    rows=[
+        TableRow(
+            cells=[
+                "rápidamente",
+                "quickly — manner adverb",
+                "Corre rápidamente.",
+            ]
+        ),
+        TableRow(
+            cells=[
+                "ayer",
+                "yesterday — time adverb",
+                "Llegó ayer.",
+            ]
+        ),
+    ],
+)
+
+
+class TestAdverbTableGeneration:
+    def test_adverb_slug_uses_adverb_prompt(self, monkeypatch):
+        result, prompt = _run_node(
+            monkeypatch, _state("adverb"), FakeStructuredLLM(ADVERB_TABLE)
+        )
+
+        assert prompt == generate_adverb_table_prompt.format(**PROMPT_VARIABLES)
+        assert result["general_tables"] == [ADVERB_TABLE.model_dump()]
+
+    def test_adverb_table_without_translation_prefix_is_rejected(self, monkeypatch):
+        table = ADVERB_TABLE.model_copy(
+            update={"rows": [TableRow(cells=["rápidamente", "manner adverb", "Corre."])]}
+        )
+
+        with pytest.raises(ValueError, match="translation"):
+            _run_node(monkeypatch, _state("adverb"), FakeStructuredLLM(table))
+
+    def test_adverb_table_with_empty_translation_is_rejected(self, monkeypatch):
+        table = ADVERB_TABLE.model_copy(
+            update={"rows": [TableRow(cells=["rápidamente", " — manner adverb", "Corre."])]}
+        )
+
+        with pytest.raises(ValueError, match="translation"):
+            _run_node(monkeypatch, _state("adverb"), FakeStructuredLLM(table))
+
+    def test_adverb_table_with_a_wrong_header_count_is_rejected(self, monkeypatch):
+        table = ADVERB_TABLE.model_copy(
+            update={"headers": ["Adverbio", "Explicación"]}
+        )
+
+        with pytest.raises(ValueError, match="3 columns"):
+            _run_node(monkeypatch, _state("adverb"), FakeStructuredLLM(table))
+
+    def test_adverb_table_with_a_two_cell_row_is_rejected(self, monkeypatch):
+        table = ADVERB_TABLE.model_copy(
+            update={"rows": [TableRow(cells=["rápidamente", "quickly — manner"])]}
+        )
+
+        with pytest.raises(ValueError, match="3 cells"):
+            _run_node(monkeypatch, _state("adverb"), FakeStructuredLLM(table))
 
 
 class TestNounLayoutSelection:

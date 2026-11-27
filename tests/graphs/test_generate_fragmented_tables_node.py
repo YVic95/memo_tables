@@ -158,6 +158,27 @@ def test_missing_layout_is_not_invented():
     ]
 
 
+def test_adverb_never_fragments_even_above_threshold(monkeypatch):
+    monkeypatch.setattr(node_module, "fragmentation_chain", _ExplodingChain())
+
+    state = {
+        "word_category_slug": "adverb",
+        "general_tables": [{
+            "title": "Adverb table",
+            "headers": ["Adverbio", "Explicación", "Ejemplo"],
+            "rows": [
+                {"cells": ["rápidamente", "quickly — manner", "Corre."]}
+                for _ in range(10)
+            ],
+        }],
+    }
+
+    result = generate_fragmented_tables_node(state)
+
+    assert result["should_fragment"] is False
+    assert result["fragmented_tables"] == []
+
+
 def test_malformed_noun_table_is_rejected():
     table = NOUN_NUMBER_TABLE.model_copy(
         update={"headers": NOUN_NUMBER_HEADERS[:7]}

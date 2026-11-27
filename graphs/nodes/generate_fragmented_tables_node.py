@@ -1,4 +1,5 @@
 import json
+from graphs.category_table_config import CATEGORY_CONFIG
 from graphs.llm import llm
 from graphs.models import FragmentationOutput, TableData, TableRow
 from graphs.prompts import fragmentation_prompt
@@ -85,29 +86,43 @@ def _adjective_side_fragments(state: GenerateTableState) -> list[dict]:
     return fragments
 
 
+def _fragmentation_result(
+    state: GenerateTableState,
+    *,
+    should_fragment: bool,
+    fragmented_tables: list[dict],
+) -> GenerateTableState:
+    """Build the node output: every exit shares this state shape."""
+    return {
+        **state,
+        "should_fragment": should_fragment,
+        "fragmented_tables": fragmented_tables,
+    }
+
+
 def generate_fragmented_tables_node(state: GenerateTableState) -> GenerateTableState:
     general_tables = state.get("general_tables") or []
 
+    config = CATEGORY_CONFIG.get(state.get("word_category_slug") or "")
+    if config is not None and config.never_fragments:
+        return _fragmentation_result(
+            state, should_fragment=False, fragmented_tables=[]
+        )
+
     if state.get("word_category_slug") == "noun":
-        return {
-            **state,
-            "should_fragment": True,
-            "fragmented_tables": _noun_side_fragments(general_tables[0]),
-        }
+        return _fragmentation_result(
+            state, should_fragment=True, fragmented_tables=_noun_side_fragments(general_tables[0]),
+        )
 
     if state.get("word_category_slug") == "adjective":
-        return {
-            **state,
-            "should_fragment": True,
-            "fragmented_tables": _adjective_side_fragments(state),
-        }
+        return _fragmentation_result(
+            state, should_fragment=True, fragmented_tables=_adjective_side_fragments(state),
+        )
 
     result: FragmentationOutput = fragmentation_chain.invoke({
         "table_json": json.dumps(general_tables[0], indent=2),
     })
 
-    return {
-        **state,
-        "should_fragment": result.should_fragment,
-        "fragmented_tables": [t.model_dump() for t in result.tables],
-    }
+    return _fragmentation_result(
+        state, should_fragment=result.should_fragment, fragmented_tables=[t.model_dump() for t in result.tables],
+    )

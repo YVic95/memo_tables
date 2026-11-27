@@ -397,6 +397,12 @@ class TestRouteAfterTable:
 
             assert route_after_table(state) == "fragment"
 
+    def test_adverb_never_fragments_even_above_threshold(self):
+        assert route_after_table(_generate_table_state("adverb", 10)) == END
+
+    def test_adverb_does_not_fragment_with_no_rows(self):
+        assert route_after_table(_generate_table_state("adverb", 0)) == END
+
     def test_missing_table_stops(self):
         assert route_after_table({"word_category_slug": "noun", "general_tables": []}) == END
 
