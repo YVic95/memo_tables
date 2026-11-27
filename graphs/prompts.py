@@ -614,6 +614,61 @@ generate_adverb_table_prompt = PromptTemplate.from_template(
     """
 )
 
+generate_adverb_dual_table_prompt = PromptTemplate.from_template(
+    """
+    You are a language-learning content expert. Create TWO tables that teach
+    the dual-nature rule below to a learner whose native language is
+    {native_language} and who is learning {target_language}.
+
+    Rule name: {rule_name}
+    Rule description: {rule_description}
+
+    The rule's word has a dual use: as an adverb it is invariable, and as an
+    adjective it agrees in gender and number with the noun. Return exactly two
+    tables as an ordered pair from this single call: the adverb-use table
+    first, then the adjective-use table.
+
+    TABLE 1 — adverb use:
+    - Title: "<rule> as adverb", derived from the rule name.
+    - Rows: 1-8 rows of the invariable adverb use, each with its own
+      explanation and example.
+
+    TABLE 2 — adjective use:
+    - Title: "<rule> as adjective", derived from the rule name.
+    - Rows: one row per inflected adjective form of the same word
+      (for example mucho/mucha/muchos/muchas), each with its own explanation
+      and agreement example. Cover every inflected form; expect 2-8 rows.
+
+    SHARED COLUMN STRUCTURE — each table has EXACTLY these three columns,
+    in this order, and no others:
+    1. Form — the word in {target_language}: the invariable adverb (table 1)
+       or one inflected adjective form (table 2).
+    2. Explanation — why/how the form is used.
+    3. Example — a short sentence using the form.
+
+    CONTENT RULES (apply to BOTH tables)
+    - Table titles: written in {target_language} except for the "as adverb" /
+      "as adjective" use markers, briefly summarizing the rule. The two titles
+      must be distinct.
+    - Column headers: written in {target_language}, in the order above.
+    - Explanation cells: written in {native_language}. Each explanation cell
+      MUST start with the fixed pattern "<translation> — <grammar note>":
+      the form's translation in {native_language}, followed by " — ",
+      followed by a short grammar note in {native_language}. Each adjective
+      row translates its own inflected form.
+    - Example cells: exactly one short sentence in {target_language} using that
+      row's form: plain adverb use in table 1, noun agreement in table 2.
+      Do not include a native-language translation or markers in the cell.
+    - Every row must have exactly three cells.
+    - Do not add, omit, reorder, or split any of the three columns.
+    - Do not include separate "Common mistake" or "Correction" columns or content.
+    - If the language uses diacritics, use them properly.
+
+    Return only the two tables (adverb-use table, then adjective-use table) —
+    no additional commentary before or after them.
+    """
+)
+
 fragmentation_prompt = PromptTemplate.from_template(
     """
         Analyse the following grammar table and decide if it can be split into smaller,
