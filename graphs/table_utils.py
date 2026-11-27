@@ -59,6 +59,15 @@ ADVERB_COLUMNS = {
     "explanation": 1,
     "example": 2,
 }
+# Dual-nature rules (e.g. mucho/mismo: secondary_word_category_id set) yield an
+# ordered pair of 3-column tables from one LLM call instead of fragmenting:
+# T1 "<rule> as adverb" has ~1+ invariable-use rows, T2 "<rule> as adjective"
+# has one row per inflected form (forms-bounded). Both tables keep the plain
+# 3-column adverb shape; titles + row order distinguish the pair.
+ADVERB_DUAL_TABLE_COUNT = 2
+ADVERB_DUAL_ADVERB_MIN_ROWS = 1
+ADVERB_DUAL_ADJECTIVE_MIN_ROWS = 2
+ADVERB_DUAL_MAX_ROWS = 8
 # Separator between the native-language translation and the grammar note in
 # adverb explanation cells ("<translation> — <grammar note>"). Shared by the
 # adverb prompt prose and validate_adverb_table so the two cannot drift apart.

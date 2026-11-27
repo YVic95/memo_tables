@@ -4,6 +4,10 @@ from graphs.table_utils import (
     ADJECTIVE_OTHER_COLUMN_COUNT,
     ADVERB_COLUMN_COUNT,
     ADVERB_COLUMNS,
+    ADVERB_DUAL_ADJECTIVE_MIN_ROWS,
+    ADVERB_DUAL_ADVERB_MIN_ROWS,
+    ADVERB_DUAL_MAX_ROWS,
+    ADVERB_DUAL_TABLE_COUNT,
     ADVERB_EXPLANATION_SEPARATOR,
     NOUN_COLUMN_COUNT,
     require_adjective_layout,
@@ -53,6 +57,52 @@ def validate_adverb_table(table: TableData) -> None:
                 "pattern '<translation> — <grammar note>', got "
                 f"{explanation!r}"
             )
+
+
+def validate_adverb_dual_tables(tables: list[TableData] | tuple[TableData, ...]) -> None:
+    """
+        Validate a dual-nature adverb/adjective pair: exactly two 3-col tables.
+    """
+    pair = list(tables)
+    if len(pair) != ADVERB_DUAL_TABLE_COUNT:
+        raise ValueError(
+            "Dual adverb rules must yield exactly two tables "
+            f"(adverb-use + adjective-use), got {len(pair)}"
+        )
+    adverb_table, adjective_table = pair
+    validate_adverb_table(adverb_table)
+    validate_adverb_table(adjective_table)
+    if not ADVERB_DUAL_ADVERB_MIN_ROWS <= len(adverb_table.rows) <= ADVERB_DUAL_MAX_ROWS:
+        raise ValueError(
+            "Dual adverb-use table must have "
+            f"{ADVERB_DUAL_ADVERB_MIN_ROWS}-{ADVERB_DUAL_MAX_ROWS} rows, "
+            f"got {len(adverb_table.rows)}"
+        )
+    if not ADVERB_DUAL_ADJECTIVE_MIN_ROWS <= len(adjective_table.rows) <= ADVERB_DUAL_MAX_ROWS:
+        raise ValueError(
+            "Dual adjective-use table must have one row per inflected form "
+            f"({ADVERB_DUAL_ADJECTIVE_MIN_ROWS}-{ADVERB_DUAL_MAX_ROWS} rows), "
+            f"got {len(adjective_table.rows)}"
+        )
+    adverb_title = (adverb_table.title or "").strip()
+    adjective_title = (adjective_table.title or "").strip()
+    if not adverb_title or not adjective_title:
+        raise ValueError("Dual adverb tables must both have titles")
+    if adverb_title.lower() == adjective_title.lower():
+        raise ValueError(
+            "Dual adverb tables must have distinguished titles "
+            f"(adverb-use vs adjective-use), got {adverb_title!r} twice"
+        )
+    if "adverb" not in adverb_title.lower():
+        raise ValueError(
+            "Dual adverb-use table title must mark the adverb use "
+            f"('<rule> as adverb'), got {adverb_title!r}"
+        )
+    if "adjective" not in adjective_title.lower():
+        raise ValueError(
+            "Dual adjective-use table title must mark the adjective use "
+            f"('<rule> as adjective'), got {adjective_title!r}"
+        )
 
 
 def validate_adjective_pair_table(table: TableData) -> None:
