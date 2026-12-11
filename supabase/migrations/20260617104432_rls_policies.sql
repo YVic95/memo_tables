@@ -1,27 +1,7 @@
--- Enable RLS on all application tables
-ALTER TABLE languages ENABLE ROW LEVEL SECURITY;
-ALTER TABLE base_words ENABLE ROW LEVEL SECURITY;
-ALTER TABLE base_word_topics ENABLE ROW LEVEL SECURITY;
-ALTER TABLE topics ENABLE ROW LEVEL SECURITY;
-ALTER TABLE topic_translations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE word_categories ENABLE ROW LEVEL SECURITY;
-ALTER TABLE word_translations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE word_rule_assignments ENABLE ROW LEVEL SECURITY;
-ALTER TABLE word_forms ENABLE ROW LEVEL SECURITY;
-ALTER TABLE word_form_translations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE word_form_sentences ENABLE ROW LEVEL SECURITY;
-ALTER TABLE grammar_rules ENABLE ROW LEVEL SECURITY;
-ALTER TABLE grammar_rule_translations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE grammar_rule_rows ENABLE ROW LEVEL SECURITY;
-ALTER TABLE grammar_rule_row_translations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE expressions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE expression_translations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE expression_topics ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sentences ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sentence_translations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE entity_embeddings ENABLE ROW LEVEL SECURITY;
-
--- Allow read access to all authenticated users (for debugging/testing)
+-- Alembic owns the application schema and runs after `supabase start`. On a
+-- fresh local stack these tables do not exist yet, so defer their RLS setup to
+-- the Alembic RLS migration. On existing databases, preserve the original
+-- Supabase migration behavior.
 DO $$
 DECLARE
     t text;
@@ -35,17 +15,37 @@ DECLARE
     ];
 BEGIN
     FOREACH t IN ARRAY tables LOOP
-        EXECUTE format(
-            'CREATE POLICY "allow_read_authenticated_%s" ON %I
-             FOR SELECT TO authenticated USING (true)',
-            t, t
-        );
-        EXECUTE format(
-            'CREATE POLICY "allow_write_admin_%s" ON %I
-             FOR ALL TO authenticated
-             USING (auth.jwt() ->> ''role'' = ''admin'')
-             WITH CHECK (auth.jwt() ->> ''role'' = ''admin'')',
-            t, t
-        );
+        IF to_regclass(format('public.%I', t)) IS NULL THEN
+            RAISE NOTICE 'Skipping RLS for public.%: Alembic has not created it yet', t;
+            CONTINUE;
+        END IF;
+
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_policies
+            WHERE schemaname = 'public'
+              AND tablename = t
+              AND policyname = format('allow_read_authenticated_%s', t)
+        ) THEN
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR SELECT TO authenticated USING (true)',
+                format('allow_read_authenticated_%s', t), t
+            );
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_policies
+            WHERE schemaname = 'public'
+              AND tablename = t
+              AND policyname = format('allow_write_admin_%s', t)
+        ) THEN
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR ALL TO authenticated
+                 USING (auth.jwt() ->> ''role'' = ''admin'')
+                 WITH CHECK (auth.jwt() ->> ''role'' = ''admin'')',
+                format('allow_write_admin_%s', t), t
+            );
+        END IF;
     END LOOP;
 END $$;

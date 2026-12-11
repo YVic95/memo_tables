@@ -1,12 +1,31 @@
--- Enable RLS on language_pairs table (was added later, missed in original RLS migration)
-ALTER TABLE language_pairs ENABLE ROW LEVEL SECURITY;
+-- On a fresh local stack Alembic has not created application tables yet. The
+-- later Alembic RLS migration applies these policies after schema creation.
+DO $$
+BEGIN
+    IF to_regclass('public.language_pairs') IS NULL THEN
+        RAISE NOTICE 'Skipping RLS for public.language_pairs: Alembic has not created it yet';
+        RETURN;
+    END IF;
 
--- Read access for all authenticated users
-CREATE POLICY "allow_read_authenticated_language_pairs" ON language_pairs
-    FOR SELECT TO authenticated USING (true);
+    ALTER TABLE public.language_pairs ENABLE ROW LEVEL SECURITY;
 
--- Write access restricted to admin role
-CREATE POLICY "allow_write_admin_language_pairs" ON language_pairs
-    FOR ALL TO authenticated
-    USING (auth.jwt() ->> 'role' = 'admin')
-    WITH CHECK (auth.jwt() ->> 'role' = 'admin');
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = 'language_pairs'
+          AND policyname = 'allow_read_authenticated_language_pairs'
+    ) THEN
+        EXECUTE 'CREATE POLICY "allow_read_authenticated_language_pairs" ON public.language_pairs
+            FOR SELECT TO authenticated USING (true)';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = 'language_pairs'
+          AND policyname = 'allow_write_admin_language_pairs'
+    ) THEN
+        EXECUTE 'CREATE POLICY "allow_write_admin_language_pairs" ON public.language_pairs
+            FOR ALL TO authenticated
+            USING (auth.jwt() ->> ''role'' = ''admin'')
+            WITH CHECK (auth.jwt() ->> ''role'' = ''admin'')';
+    END IF;
+END $$;

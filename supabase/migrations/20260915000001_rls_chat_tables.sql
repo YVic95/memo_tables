@@ -1,21 +1,42 @@
--- Enable RLS on chat_sessions and chat_messages tables
-ALTER TABLE chat_sessions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
+-- On a fresh local stack Alembic has not created application tables yet. The
+-- later Alembic RLS migration applies these policies after schema creation.
+DO $$
+DECLARE
+    t text;
+    tables text[] := ARRAY['chat_sessions', 'chat_messages'];
+BEGIN
+    FOREACH t IN ARRAY tables LOOP
+        IF to_regclass(format('public.%I', t)) IS NULL THEN
+            RAISE NOTICE 'Skipping RLS for public.%: Alembic has not created it yet', t;
+            CONTINUE;
+        END IF;
 
--- chat_sessions
-CREATE POLICY "allow_read_authenticated_chat_sessions" ON chat_sessions
-    FOR SELECT TO authenticated USING (true);
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
 
-CREATE POLICY "allow_write_admin_chat_sessions" ON chat_sessions
-    FOR ALL TO authenticated
-    USING (auth.jwt() ->> 'role' = 'admin')
-    WITH CHECK (auth.jwt() ->> 'role' = 'admin');
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_policies
+            WHERE schemaname = 'public'
+              AND tablename = t
+              AND policyname = format('allow_read_authenticated_%s', t)
+        ) THEN
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR SELECT TO authenticated USING (true)',
+                format('allow_read_authenticated_%s', t), t
+            );
+        END IF;
 
--- chat_messages
-CREATE POLICY "allow_read_authenticated_chat_messages" ON chat_messages
-    FOR SELECT TO authenticated USING (true);
-
-CREATE POLICY "allow_write_admin_chat_messages" ON chat_messages
-    FOR ALL TO authenticated
-    USING (auth.jwt() ->> 'role' = 'admin')
-    WITH CHECK (auth.jwt() ->> 'role' = 'admin');
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_policies
+            WHERE schemaname = 'public'
+              AND tablename = t
+              AND policyname = format('allow_write_admin_%s', t)
+        ) THEN
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR ALL TO authenticated
+                 USING (auth.jwt() ->> ''role'' = ''admin'')
+                 WITH CHECK (auth.jwt() ->> ''role'' = ''admin'')',
+                format('allow_write_admin_%s', t), t
+            );
+        END IF;
+    END LOOP;
+END $$;

@@ -166,6 +166,14 @@ def migrated_postgres():
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         for extension in EXTENSIONS:
             connection.execute(text(f"create extension if not exists {extension}"))
+    with engine.begin() as connection:
+        connection.execute(text("create schema if not exists auth"))
+        connection.execute(
+            text(
+                "create or replace function auth.jwt() returns jsonb "
+                "language sql stable as $$ select '{}'::jsonb $$"
+            )
+        )
 
     # `alembic/env.py` reads the URL from the environment rather than the ini.
     previous_url = os.environ["DATABASE_URL_LOCAL"]
@@ -204,3 +212,23 @@ class TestCanonicalRuleIdIsNotUnique:
             "Ser frente a estar",
             "Ser vs. estar",
         ]
+
+    def test_application_tables_have_rls_after_upgrade(self, migrated_postgres):
+        migrated_postgres.upgrade("head")
+
+        with migrated_postgres.engine.connect() as connection:
+            assert connection.execute(
+                text(
+                    "select relrowsecurity from pg_class "
+                    "where oid = 'public.languages'::regclass"
+                )
+            ).scalar_one()
+            assert connection.execute(
+                text(
+                    "select count(*) from pg_policies "
+                    "where schemaname = 'public' and tablename = 'languages' "
+                    "and policyname in ("
+                    "'memo_tables_read_authenticated_languages', "
+                    "'memo_tables_write_admin_languages')"
+                )
+            ).scalar_one() == 2
