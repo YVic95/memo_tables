@@ -232,3 +232,23 @@ class TestCanonicalRuleIdIsNotUnique:
                     "'memo_tables_write_admin_languages')"
                 )
             ).scalar_one() == 2
+
+    def test_video_content_tables_have_rls_after_upgrade(self, migrated_postgres):
+        migrated_postgres.upgrade("head")
+
+        with migrated_postgres.engine.connect() as connection:
+            assert connection.execute(
+                text(
+                    "select relrowsecurity from pg_class "
+                    "where oid = 'public.video_scenario_assets'::regclass"
+                )
+            ).scalar_one()
+            assert connection.execute(
+                text(
+                    "select count(*) from pg_policies "
+                    "where schemaname = 'public' and tablename = 'video_scenario_assets' "
+                    "and policyname in ("
+                    "'memo_tables_read_authenticated_video_scenario_assets', "
+                    "'memo_tables_write_admin_video_scenario_assets')"
+                )
+            ).scalar_one() == 2

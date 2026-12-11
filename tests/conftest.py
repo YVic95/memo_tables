@@ -21,6 +21,13 @@ from models.word_form_translations import WordFormTranslation
 from models.sentences import Sentence
 from models.sentence_translations import SentenceTranslation
 from models.word_form_sentences import WordFormSentence
+from models.language_pairs import LanguagePair
+from models.video_scenarios import VideoScenario
+from models.video_scenario_steps import VideoScenarioStep
+from models.video_scenario_step_timings import VideoScenarioStepTiming
+from models.video_scenario_assets import VideoScenarioAsset
+from models.video_scenario_subtitle_tracks import VideoScenarioSubtitleTrack
+from models.grammar_rule_video_scenario_steps import GrammarRuleVideoScenarioStep
 
 # Register a SQLite-compatible compilation for the PostgreSQL UUID type
 from sqlalchemy.dialects.sqlite.base import SQLiteTypeCompiler
