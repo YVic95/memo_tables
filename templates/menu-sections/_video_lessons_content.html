@@ -1,0 +1,67 @@
+<div class="video-lessons-page" data-video-lessons-root>
+    <h1 id="content-heading">Video Lessons</h1>
+    <p class="page-subtext">Review lesson videos, subtitles, and their HTML exports.</p>
+    <div class="divider"></div>
+
+    <p class="video-lessons-status" data-lesson-status role="status" aria-live="polite">Loading lessons…</p>
+
+    <div class="video-lessons-workspace" data-lesson-workspace>
+        <aside class="video-lessons-library card" aria-labelledby="video-lessons-library-heading">
+            <h2 id="video-lessons-library-heading">Lessons</h2>
+            <div class="video-lesson-filters" data-lesson-filters role="group" aria-label="Filter lessons by word category">
+                <button type="button" class="video-lesson-filter active" data-category-filter="all" aria-pressed="true">All</button>
+            </div>
+            <ul class="video-lesson-list" data-lesson-list aria-label="Available lessons">
+                <li class="video-lesson-list-empty">Loading lessons…</li>
+            </ul>
+        </aside>
+
+        <section class="video-lessons-player card" aria-label="Lesson media">
+            <div class="video-lessons-media-header">
+                <div>
+                    <h2 data-selected-lesson-title>Select a lesson</h2>
+                    <span class="video-lesson-language" data-lesson-language></span>
+                </div>
+            </div>
+            <div class="video-lessons-tabs" role="tablist" aria-label="Lesson view">
+                <button class="video-lessons-tab active" id="lesson-video-tab" type="button" role="tab"
+                        aria-selected="true" aria-controls="lesson-video-panel" data-view-tab="video">Video</button>
+                <button class="video-lessons-tab" id="lesson-html-tab" type="button" role="tab"
+                        aria-selected="false" aria-controls="lesson-html-panel" data-view-tab="html">HTML View</button>
+            </div>
+
+            <div id="lesson-video-panel" class="video-lessons-panel active" role="tabpanel" aria-labelledby="lesson-video-tab" data-view-panel="video">
+                <div class="lesson-media-frame" data-video-frame>
+                    <div class="lesson-media-placeholder" data-video-placeholder>
+                        <div class="lesson-media-spinner" data-video-spinner hidden></div>
+                        <i class="fa-solid fa-circle-play" data-video-placeholder-icon aria-hidden="true"></i>
+                        <p data-video-placeholder-text>Select a lesson to load its video</p>
+                    </div>
+                    <video class="lesson-video" data-lesson-video controls playsinline preload="metadata" hidden>
+                        Your browser does not support video playback.
+                    </video>
+                </div>
+                <div class="video-lessons-controls">
+                    <label class="subtitle-toggle"><input type="checkbox" data-subtitles-toggle> Show subtitles</label>
+                    <label class="subtitle-track-control" data-subtitle-track-control hidden>
+                        Subtitle track <select data-subtitle-track></select>
+                    </label>
+                </div>
+                <p class="video-lessons-status" data-video-status role="status"></p>
+            </div>
+
+            <div id="lesson-html-panel" class="video-lessons-panel" role="tabpanel" aria-labelledby="lesson-html-tab" data-view-panel="html" hidden>
+                <div class="lesson-media-frame lesson-html-frame-wrap">
+                    <iframe class="lesson-html-frame" data-lesson-html title="Lesson HTML preview" sandbox="allow-same-origin"></iframe>
+                </div>
+                <p class="video-lessons-status" data-html-status role="status">HTML preview loads when this tab is selected.</p>
+            </div>
+        </section>
+
+        <aside class="video-lesson-steps card" aria-labelledby="lesson-steps-heading" data-steps-panel>
+            <h2 id="lesson-steps-heading">Steps</h2>
+            <ol data-lesson-steps class="video-lesson-step-list"></ol>
+            <p class="video-lesson-list-empty" data-steps-empty>Select a lesson to see its steps.</p>
+        </aside>
+    </div>
+</div>

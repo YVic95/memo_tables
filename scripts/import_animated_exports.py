@@ -51,6 +51,7 @@ CATEGORY_BY_PREFIX = {
 MARKDOWN_ASSET_RE = re.compile(r"!\[[^\]]*\]\(\s*asset:([^)\s]+)\s*\)")
 MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(\s*asset:([^)\s]+)\s*\)")
 CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE)
+SRT_TIMESTAMP_RE = re.compile(r"(?m)(\d{2}:\d{2}:\d{2}),(\d{3})")
 TEXT_SUFFIXES = {".html", ".json", ".css", ".js", ".md", ".txt", ".xml", ".svg"}
 
 
@@ -170,6 +171,14 @@ def _copy_file(source: Path, destination: Path) -> None:
         shutil.copy2(source, destination)
 
 
+def _convert_srt_to_vtt(source: Path, destination: Path) -> None:
+    text = source.read_text(encoding="utf-8-sig")
+    if not SRT_TIMESTAMP_RE.search(text):
+        raise ValueError(f"Subtitle file has no valid SRT cue timestamps: {source}")
+    converted = SRT_TIMESTAMP_RE.sub(r"\1.\2", text).lstrip("\ufeff")
+    destination.write_text("WEBVTT\n\n" + converted.lstrip("\r\n"), encoding="utf-8")
+
+
 def _stage_package(package: Package, staging_root: Path) -> tuple[Path, dict[str, str]]:
     staged = staging_root / package.source_project_id
     staged.mkdir(parents=True, exist_ok=False)
@@ -182,6 +191,12 @@ def _stage_package(package: Package, staging_root: Path) -> tuple[Path, dict[str
             destination = staged / relative
             _copy_file(source, destination)
             source_relative_by_stage[relative] = relative
+
+    srt_path = staged / "subtitles.srt"
+    if srt_path.is_file():
+        vtt_path = staged / "subtitles.vtt"
+        _convert_srt_to_vtt(srt_path, vtt_path)
+        source_relative_by_stage["subtitles.vtt"] = "subtitles.vtt"
 
     scenario_source = package.source_dir / "scenario"
     scenario_stage = staged / "scenario"
@@ -590,7 +605,10 @@ def _prepared_assets(
             raise ValueError(f"Refusing to upload empty export file: {path}")
         if size > MAX_OBJECT_BYTES:
             raise ValueError(f"Object exceeds current 50 MiB Supabase limit: {path} ({size} bytes)")
-        source_relative = source_relative_by_stage.get(relative, relative)
+        # This path must match the package path in object storage. In
+        # particular, PNGs converted to WebP are rewritten in HTML and must be
+        # addressable under their generated .webp name.
+        source_relative = relative
         object_key = f"exports/{package.source_project_id}/{relative}"
         output.append(
             PreparedAsset(
@@ -827,9 +845,18 @@ def _persist_package(
                 or existing_asset.asset_kind != asset.asset_kind
             ):
                 raise RuntimeError(f"Existing asset DB row conflicts with source: {asset.object_key}")
+            if existing_asset.original_relative_path != asset.original_relative_path:
+                # Repair old imported rows that recorded a source .png path for
+                # an uploaded/referenced .webp object.
+                existing_asset.original_relative_path = asset.original_relative_path
             asset_ids[asset.original_relative_path] = existing_asset.id
 
-        subtitle_asset = next((asset for asset in assets if asset.asset_kind == "subtitle"), None)
+        subtitle_asset = next(
+            (asset for asset in assets if asset.asset_kind == "subtitle" and asset.path.suffix.lower() == ".vtt"),
+            None,
+        )
+        if subtitle_asset is None:
+            subtitle_asset = next((asset for asset in assets if asset.asset_kind == "subtitle"), None)
         if subtitle_asset is None:
             raise RuntimeError(f"No subtitle asset for scenario {package.source_project_id}")
         subtitle_asset_id = asset_ids[subtitle_asset.original_relative_path]
@@ -838,6 +865,23 @@ def _persist_package(
                 VideoScenarioSubtitleTrack.asset_id == subtitle_asset_id
             )
         ).scalar_one_or_none()
+        legacy_srt_asset = next(
+            (asset for asset in assets if asset.asset_kind == "subtitle" and asset.path.suffix.lower() == ".srt"),
+            None,
+        )
+        if track is None and legacy_srt_asset is not None:
+            legacy_srt_id = asset_ids[legacy_srt_asset.original_relative_path]
+            track = session.execute(
+                select(VideoScenarioSubtitleTrack).where(
+                    VideoScenarioSubtitleTrack.asset_id == legacy_srt_id,
+                    VideoScenarioSubtitleTrack.scenario_id == scenario.id,
+                )
+            ).scalar_one_or_none()
+            if track is not None:
+                # Upgrade records created by the earlier importer in place so
+                # the scenario's unique subtitle position is not duplicated.
+                track.asset_id = subtitle_asset_id
+                track.format = "vtt"
         if track is None:
             session.add(
                 VideoScenarioSubtitleTrack(

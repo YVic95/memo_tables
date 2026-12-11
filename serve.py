@@ -21,6 +21,8 @@ from routers.edit_tables_agent import router as edit_tables_router
 from routers.chat_sessions import router as chat_sessions_router
 from routers.chat_messages import router as chat_messages_router
 from routers.save_tables_agent import router as save_tables_router
+from routers.video_lessons import page_router as video_lessons_page_router
+from routers.video_lessons import router as video_lessons_router
 from core.checkpointer import setup_checkpointer
 
 load_dotenv()
@@ -54,6 +56,8 @@ app.include_router(edit_tables_router)
 app.include_router(chat_sessions_router)
 app.include_router(chat_messages_router)
 app.include_router(save_tables_router)
+app.include_router(video_lessons_router)
+app.include_router(video_lessons_page_router)
 
 # redirect to the login if cookie is expired
 @app.exception_handler(FastAPIHTTPException)

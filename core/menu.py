@@ -3,6 +3,7 @@ menu_sections = [
     {"label": "Languages", "url": "/admin-panel/languages", "logo": "fa-book-atlas"},
     {"label": "Rule Creation", "url": "/admin-panel/rules", "logo": "fa-gear"},
     {"label": "Rule Catalogue", "url": "/admin-panel/canonical-rules", "logo": "fa-book-bookmark"},
+    {"label": "Video Lessons", "url": "/admin-panel/video-lessons", "logo": "fa-circle-play"},
     # {"label": "Words", "url": "/admin-panel/words"},
     # {"label": "Exercises", "url": "/admin-panel/exercises"},
 ]
