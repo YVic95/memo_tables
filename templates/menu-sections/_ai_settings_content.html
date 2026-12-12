@@ -1,0 +1,21 @@
+<h1 id="content-heading">AI Settings</h1>
+<section class="ai-settings-card" data-testid="ai-settings-card">
+    <p>Choose the provider and model used by the language-learning agents.</p>
+    <div id="ai-settings-status" role="status" aria-live="polite">Loading settings…</div>
+    <label for="ai-provider">Provider</label>
+    <select id="ai-provider" name="provider">
+        <option value="opencode">OpenCode Go</option>
+        <option value="openrouter">OpenRouter</option>
+    </select>
+    <label for="ai-model">Model</label>
+    <div class="ai-model-row">
+    <input id="ai-model" name="model" list="ai-model-list" placeholder="Choose or enter a model ID" aria-label="Model">
+    <datalist id="ai-model-list"></datalist>
+        <button id="ai-refresh-models" type="button">Refresh models</button>
+    </div>
+    <p class="ai-settings-help">API keys stay on the server in <code>.env</code>; this page never displays them. Testing makes one short request to the selected provider.</p>
+    <div class="ai-settings-actions">
+        <button id="ai-save-settings" type="button">Save settings</button>
+        <button id="ai-test-connection" type="button">Test connection</button>
+    </div>
+</section>

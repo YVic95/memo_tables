@@ -6,6 +6,67 @@ body.admin-panel-body {
     background-color: #FAF7EF; /* warm off-white/cream */
 }
 
+.ai-settings-card {
+    max-width: 720px;
+    padding: 24px;
+    border: 1px solid #d8ddcf;
+    border-radius: 12px;
+    background: #fffdf8;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.ai-settings-card label {
+    display: block;
+    margin: 20px 0 8px;
+    font-weight: 700;
+}
+
+.ai-settings-card select,
+.ai-settings-card input {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 10px;
+    border: 1px solid #aeb8a4;
+    border-radius: 6px;
+    background: white;
+}
+
+.ai-model-row,
+.ai-settings-actions {
+    display: flex;
+    gap: 10px;
+}
+
+.ai-model-row button,
+.ai-settings-actions button {
+    min-height: 42px;
+    padding: 8px 14px;
+    border: 0;
+    border-radius: 6px;
+    color: white;
+    background: #4a5d3a;
+    cursor: pointer;
+}
+
+.ai-settings-actions {
+    margin-top: 20px;
+}
+
+.ai-settings-actions button:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.ai-settings-help {
+    margin: 16px 0 0;
+    color: #555;
+}
+
+#ai-settings-status {
+    margin: 12px 0;
+}
+
 /* Top Header Bar */
 .admin-header {
     background-color: #4A5D3A; /* dark olive green */

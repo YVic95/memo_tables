@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException
 from typing import Annotated
 from sqlalchemy.orm import Session
@@ -22,7 +24,7 @@ def generate_tables(
         "grammar_rule_id": body.grammar_rule_id,
         "native_language": pair["native_name"],
         "target_language": pair["target_name"],
-    })
+    }, config={"configurable": {"thread_id": str(uuid.uuid4())}})
 
     return {
         "general_tables": result.get("general_tables") or [],

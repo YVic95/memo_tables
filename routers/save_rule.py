@@ -42,7 +42,7 @@ async def append_rule_content(
     result = chain.invoke({
         "target_language": target_language.name,
         "content": body.content,
-    })
+    }, config={"configurable": {"thread_id": str(uuid.uuid4())}})
 
     # Append translated content to translation description
     append_translation_description(db, grammar_rule_id, result.content)

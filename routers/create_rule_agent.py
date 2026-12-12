@@ -58,7 +58,7 @@ async def call_agent(
             **pair_data,
             "proposed_rules": [],
             "message": "",
-        })
+        }, config={"configurable": {"thread_id": str(uuid.uuid4())}})
         return {
             "rules": result["proposed_rules"],
             "message": result.get("message", ""),
@@ -76,6 +76,8 @@ async def call_agent(
     if isinstance(body, InitialRuleRequest):
         # Pydantic validation ensures title, explanation, and canonical_rule_id are present
 
+        agent_thread_id = str(uuid.uuid4())
+
         def event_stream():
             session = SessionLocal()
             try:
@@ -92,7 +94,11 @@ async def call_agent(
 
                 yield sse_event("node_start", {"node": NODE_ORDER[0]})
 
-                for chunk in initial_rule_graph.stream(graph_input, stream_mode="updates"):
+                for chunk in initial_rule_graph.stream(
+                    graph_input,
+                    stream_mode="updates",
+                    config={"configurable": {"thread_id": agent_thread_id}},
+                ):
                     for node_name, state_update in chunk.items():
                         if node_name == "generate_content":
                             generate_content_result = state_update or {}

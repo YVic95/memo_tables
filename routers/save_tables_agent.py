@@ -169,7 +169,8 @@ def save_tables(
                 "base_words_to_save": [],
                 "base_word_translations": {},
                 "form_to_base_word_id": {},
-            }
+            },
+            config={"configurable": {"thread_id": str(body.session_id)}},
         )
         db.commit()
     except Exception:
