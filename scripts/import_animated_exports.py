@@ -36,7 +36,7 @@ FRONTEND_ROOT = ANIMATION_ROOT / "frontend"
 LIBRARY_DB = ANIMATION_ROOT / "backend/var/library.db"
 BUCKET_DEFAULT = "lesson-media"
 MAX_OBJECT_BYTES = 50 * 1024 * 1024
-EXPECTED_ALEMBIC_REVISION = "a6c3e19b7d42"
+EXPECTED_ALEMBIC_REVISION = "7e2a1c4d9b60"
 
 CATEGORY_BY_PREFIX = {
     "01-Spanish-articles": "article",
@@ -736,6 +736,7 @@ def _persist_package(
     assets: list[PreparedAsset],
     language_pair_id: uuid.UUID,
     category_id: uuid.UUID,
+    lesson_order: int,
 ) -> tuple[int, int, int]:
     with SessionLocal.begin() as session:
         candidates = session.execute(
@@ -751,6 +752,7 @@ def _persist_package(
             scenario = VideoScenario(
                 language_pair_id=language_pair_id,
                 source_project_id=package.source_project_id,
+                lesson_order=lesson_order,
                 name=package.title,
             )
             session.add(scenario)
@@ -760,6 +762,8 @@ def _persist_package(
                 f"Existing scenario name differs from source for {package.source_project_id}: "
                 f"{scenario.name!r} vs {package.title!r}; refusing to overwrite"
             )
+        elif scenario.lesson_order != lesson_order:
+            scenario.lesson_order = lesson_order
 
         existing_steps = {
             step.step_key: step
@@ -968,9 +972,9 @@ def _persist_all(
     upload_packages = [(package, assets) for package, _, assets in prepared]
     uploaded, skipped = _upload_assets(s3, bucket, upload_packages)
     scenarios_created = steps_created = timings_created = rows_created = 0
-    for package, _, assets in prepared:
+    for lesson_order, (package, _, assets) in enumerate(prepared, start=1):
         step_count, timing_count, asset_count = _persist_package(
-            package, assets, language_pair_id, category_ids[package.category_slug]
+            package, assets, language_pair_id, category_ids[package.category_slug], lesson_order
         )
         steps_created += step_count
         timings_created += timing_count

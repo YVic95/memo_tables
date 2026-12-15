@@ -20,7 +20,7 @@ def test_admin_can_list_lessons_with_language_pair(db_session, language_en, lang
     pair = LanguagePair(native_language_id=language_en.id, target_language_id=language_es.id)
     db_session.add(pair)
     db_session.flush()
-    scenario = VideoScenario(language_pair_id=pair.pair_id, name="Lesson one")
+    scenario = VideoScenario(language_pair_id=pair.pair_id, lesson_order=1, name="Lesson one")
     db_session.add(scenario)
     db_session.flush()
     db_session.add(VideoScenarioStep(
@@ -37,6 +37,7 @@ def test_admin_can_list_lessons_with_language_pair(db_session, language_en, lang
     assert response == [{
         "id": str(scenario.id),
         "name": "Lesson one",
+        "lesson_order": 1,
         "description": None,
         "source_project_id": None,
         "native_language": {"code": "en", "name": "English"},
@@ -51,7 +52,7 @@ def test_lesson_detail_includes_steps_timings_and_subtitle_url(
     pair = LanguagePair(native_language_id=language_en.id, target_language_id=language_es.id)
     db_session.add(pair)
     db_session.flush()
-    scenario = VideoScenario(language_pair_id=pair.pair_id, name="Lesson one")
+    scenario = VideoScenario(language_pair_id=pair.pair_id, lesson_order=1, name="Lesson one")
     db_session.add(scenario)
     db_session.flush()
     step = VideoScenarioStep(
@@ -96,7 +97,7 @@ def test_html_asset_lookup_falls_back_to_uploaded_webp_key(db_session, language_
     pair = LanguagePair(native_language_id=language_en.id, target_language_id=language_es.id)
     db_session.add(pair)
     db_session.flush()
-    scenario = VideoScenario(language_pair_id=pair.pair_id, name="Lesson")
+    scenario = VideoScenario(language_pair_id=pair.pair_id, lesson_order=1, name="Lesson")
     db_session.add(scenario)
     db_session.flush()
     asset = VideoScenarioAsset(

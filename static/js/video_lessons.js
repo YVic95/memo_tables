@@ -181,7 +181,7 @@
             try {
                 const lesson = await getJson(`${API_ROOT}/${encodeURIComponent(id)}`);
                 if (generation !== loadGeneration) return;
-                title.textContent = lesson.name;
+                title.textContent = `${lesson.lesson_order}. ${lesson.name}`;
                 const videoAsset = lesson.assets.find((asset) => asset.kind === "video");
                 if (!videoAsset) throw new Error("This lesson has no video asset.");
                 language.textContent = `${lesson.language_pair.native.name} → ${lesson.language_pair.target.name}`;
@@ -269,8 +269,9 @@
                 button.className = "video-lesson-list-button";
                 button.dataset.lessonId = lesson.id;
                 button.dataset.categorySlugs = (lesson.word_categories || []).map((category) => category.slug).join("|");
-                button.innerHTML = `<span class="video-lesson-list-title"></span><span class="video-lesson-list-languages"></span>`;
-                button.querySelector(".video-lesson-list-title").textContent = lesson.name;
+                button.innerHTML = `<span class="video-lesson-list-title"><span class="video-lesson-list-order"></span><span class="video-lesson-list-name"></span></span><span class="video-lesson-list-languages"></span>`;
+                button.querySelector(".video-lesson-list-order").textContent = `${lesson.lesson_order}. `;
+                button.querySelector(".video-lesson-list-name").textContent = lesson.name;
                 button.querySelector(".video-lesson-list-languages").textContent = `${lesson.native_language.code} → ${lesson.target_language.code}`;
                 item.append(button);
                 lessonList.append(item);

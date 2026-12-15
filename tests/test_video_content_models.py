@@ -18,6 +18,7 @@ def test_video_lesson_package_records(db_session, language_en, language_es, word
     scenario = VideoScenario(
         language_pair_id=language_pair.pair_id,
         source_project_id="export-123",
+        lesson_order=1,
         name="Present tense lesson",
     )
     db_session.add(scenario)

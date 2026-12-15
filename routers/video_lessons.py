@@ -85,6 +85,7 @@ def list_video_lessons(_: Admin, db: DB):
         .join(LanguagePair, LanguagePair.pair_id == VideoScenario.language_pair_id)
         .join(native_alias, native_alias.id == LanguagePair.native_language_id)
         .join(target_alias, target_alias.id == LanguagePair.target_language_id)
+        .order_by(VideoScenario.language_pair_id, VideoScenario.lesson_order, VideoScenario.id)
         .all()
     )
     scenario_ids = [scenario.id for scenario, _, _ in rows]
@@ -105,6 +106,7 @@ def list_video_lessons(_: Admin, db: DB):
         output.append({
             "id": str(scenario.id),
             "name": scenario.name,
+            "lesson_order": scenario.lesson_order,
             "description": scenario.description,
             "source_project_id": scenario.source_project_id,
             "native_language": {"code": native_language.code, "name": native_language.name},
@@ -130,6 +132,7 @@ def get_video_lesson(scenario_id: UUID, _: Admin, db: DB):
     return {
         "id": str(scenario.id),
         "name": scenario.name,
+        "lesson_order": scenario.lesson_order,
         "description": scenario.description,
         "language_pair": {
             "native": {"code": native.code, "name": native.name},
