@@ -7,6 +7,7 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     Integer,
+    Boolean,
     String,
     Text,
     UniqueConstraint,
@@ -33,6 +34,7 @@ class VideoScenarioStep(Base):
     step_number = Column(Integer, nullable=False)
     title = Column(String, nullable=False)
     description = Column(Text, nullable=True)
+    requires_grammar_rule = Column(Boolean, nullable=True, default=None)
 
     __table_args__ = (
         UniqueConstraint("scenario_id", "step_key", name="uq_video_scenario_step_key"),

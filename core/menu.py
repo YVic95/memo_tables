@@ -5,6 +5,7 @@ menu_sections = [
     {"label": "Rule Catalogue", "url": "/admin-panel/canonical-rules", "logo": "fa-book-bookmark"},
     {"label": "Video Lessons", "url": "/admin-panel/video-lessons", "logo": "fa-circle-play"},
     {"label": "AI Settings", "url": "/admin-panel/ai-settings", "logo": "fa-sliders"},
+    {"label": "Lesson Rule Mapping", "url": "/admin-panel/lesson-rule-mapping", "logo": "fa-diagram-project"},
     # {"label": "Words", "url": "/admin-panel/words"},
     # {"label": "Exercises", "url": "/admin-panel/exercises"},
 ]

@@ -27,4 +27,5 @@ class GrammarRuleVideoScenarioStep(Base):
 
     __table_args__ = (
         UniqueConstraint("grammar_rule_id", "step_id", name="uq_grammar_rule_video_step"),
+        UniqueConstraint("step_id", name="uq_grammar_rule_video_step_single_rule"),
     )

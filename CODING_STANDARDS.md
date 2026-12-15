@@ -559,6 +559,7 @@ Use descriptive, self-documenting variable and parameter names. Never use ambigu
 | **Primary keys** | UUIDs everywhere, generated with `uuid.uuid4()` in Python |
 | **No relationships** | FK columns only; joins done manually in CRUD |
 | **LLM provider** | Selectable OpenCode Go/OpenRouter provider and model via `graphs/llm.py` and Admin AI Settings |
+| **Lesson-rule mapping** | Separate proposal-only LangGraph, admin review UI, and atomic approval path; see `graphs/lesson_rule_mapping_graph.py` and `services/lesson_rule_approval.py` |
 | **Tracing** | LangSmith enabled for all graph runs |
 | **DB URL** | From `.env` `DATABASE_URL_LOCAL` (Postgres on port 54322) |
 | **Session** | `database.get_db()` generator for FastAPI DI |

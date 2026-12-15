@@ -1,0 +1,35 @@
+<h1 id="content-heading">Lesson Rule Mapping</h1>
+<p>Review every lesson step, reuse existing grammar rules where possible, and approve a complete mapping.</p>
+<div class="lesson-mapping-layout" id="lesson-mapping-app">
+    <aside class="lesson-mapping-list">
+        <div class="mapping-lesson-list-header">
+            <div class="mapping-lesson-list-label">
+                <i class="fa-solid fa-book-open" aria-hidden="true"></i>
+                <h2>Lessons</h2>
+            </div>
+            <button type="button" id="mapping-toggle-lessons" aria-expanded="true" aria-controls="lesson-mapping-lessons" aria-label="Collapse lesson list" title="Collapse lesson list">
+                <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+            </button>
+        </div>
+        <div id="lesson-mapping-lessons" aria-live="polite">Loading lessons…</div>
+    </aside>
+    <section class="lesson-mapping-review">
+        <div id="lesson-mapping-status" role="status" aria-live="polite">Choose a lesson to begin.</div>
+        <div id="lesson-mapping-detail"></div>
+    </section>
+    <div class="modal-overlay" id="mapping-approve-modal-overlay" aria-hidden="true">
+        <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="mapping-approve-modal-title">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h3 id="mapping-approve-modal-title">Approve complete mapping?</h3>
+                    <button type="button" class="close-button" data-mapping-modal-close aria-label="Close">&times;</button>
+                </div>
+                <p>Save all step decisions and rule links? New grammar rules and canonical rules will be created together.</p>
+                <div class="modal-buttons">
+                    <button type="button" data-mapping-modal-close>Cancel</button>
+                    <button type="button" id="mapping-confirm-approve">Approve and save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

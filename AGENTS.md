@@ -93,11 +93,13 @@ graphs/               ← LangGraph agents
   models.py           ← Pydantic models for graph I/O
   states.py           ← TypedDict state definitions
   llm.py              ← dynamic OpenCode Go/OpenRouter ChatOpenAI client
+  lesson_rule_mapping_graph.py ← proposal-only lesson-to-rule review graph
   suggest_rules_graph.py   ← Proposes 5 grammar rules
   initial_rule_graph.py    ← Categorizes, persists, translates, generates content
+services/             ← Lesson Markdown/catalog context and atomic mapping approval
 data/canonical_rules/ ← Retired; admin panel is the single authoring path
 templates/            ← Jinja2 HTML templates (HTMX admin panel)
-static/               ← CSS, FontAwesome icons
+static/               ← CSS, JavaScript, FontAwesome icons
 supabase/             ← Supabase config + SQL migrations
 alembic/              ← Alembic migration scripts
 scripts/              ← Shell scripts for dev workflow
