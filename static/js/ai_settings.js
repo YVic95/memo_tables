@@ -48,6 +48,75 @@
                 ? `Using ${provider.options[provider.selectedIndex].text}. API key is configured on the server.`
                 : `No API key found for ${provider.options[provider.selectedIndex].text}. Add it to the server .env.`,
                 !settings.keyConfigured);
+
+            const decisionModel = root.querySelector("#decision-model");
+            const decisionStatus = root.querySelector("#decision-model-status");
+            const decisionSetStatus = (message, isError = false) => {
+                decisionStatus.textContent = message;
+                decisionStatus.classList.toggle("error-message", isError);
+            };
+            const loadDecisionModels = async (selected = "") => {
+                decisionModel.disabled = true;
+                decisionModel.replaceChildren(new Option("Loading decision models…", ""));
+                try {
+                    const result = await api("/api/admin/ai-settings/decision-models");
+                    decisionModel.replaceChildren(new Option("Select a decision model", ""));
+                    decisionModel.append(...result.models.map((id) => new Option(id, id)));
+                    const selectedAvailable = result.models.includes(selected);
+                    decisionModel.value = selectedAvailable ? selected : "";
+                    decisionModel.disabled = result.models.length === 0;
+                    if (!result.models.length) {
+                        decisionModel.replaceChildren(new Option("No decision models available", ""));
+                        decisionSetStatus("OpenRouter returned no models for the Decisions API.", true);
+                    } else if (selected && !selectedAvailable) {
+                        decisionSetStatus("The saved model is not in the Decisions API catalog. Choose an available decision model.", true);
+                    } else {
+                        decisionSetStatus(`Loaded ${result.models.length} OpenRouter decision models.`);
+                    }
+                    return result.models.length;
+                } catch (error) {
+                    decisionModel.replaceChildren(new Option("Could not load decision models", ""));
+                    decisionModel.disabled = true;
+                    decisionSetStatus(error.message, true);
+                    return 0;
+                }
+            };
+            decisionSetStatus("Loading OpenRouter decision models…");
+            await loadDecisionModels(settings.decisionModel);
+
+            root.querySelector("#decision-refresh-models").addEventListener("click", async () => {
+                const count = await loadDecisionModels(decisionModel.value);
+                if (count) decisionSetStatus(`${count} OpenRouter decision models loaded.`);
+            });
+            root.querySelector("#decision-save-model").addEventListener("click", async () => {
+                try {
+                    if (!decisionModel.value) throw new Error("Choose an OpenRouter decision model.");
+                    const saved = await api("/api/admin/ai-settings/decision-model", {
+                        method: "PUT",
+                        body: JSON.stringify({ provider: "openrouter", model: decisionModel.value.trim() }),
+                    });
+                    decisionSetStatus(`Saved OpenRouter decision model: ${saved.model}.`);
+                } catch (error) {
+                    decisionSetStatus(error.message, true);
+                }
+            });
+            root.querySelector("#decision-test-model").addEventListener("click", async (event) => {
+                const button = event.currentTarget;
+                button.disabled = true;
+                decisionSetStatus("Testing decision model connection…");
+                try {
+                    if (!decisionModel.value) throw new Error("Choose an OpenRouter decision model.");
+                    const result = await api("/api/admin/ai-settings/decision-model/test", {
+                        method: "POST",
+                        body: JSON.stringify({ model: decisionModel.value }),
+                    });
+                    decisionSetStatus(`Decision API succeeded: ${JSON.stringify(result.result.answers || result.result)}`);
+                } catch (error) {
+                    decisionSetStatus(error.message, true);
+                } finally {
+                    button.disabled = false;
+                }
+            });
         } catch (error) {
             setStatus(error.message, true);
         }

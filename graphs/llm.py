@@ -122,6 +122,56 @@ def list_models(provider: str) -> list[str]:
     return sorted(set(models), key=str.casefold)
 
 
+def list_decision_models() -> list[str]:
+    """List OpenRouter models exposed specifically for its Decisions API."""
+    api_key = get_api_key("openrouter")
+    if not api_key:
+        raise RuntimeError("The OpenRouter API key is not configured in the server environment")
+    response = httpx.get(
+        f"{DEFAULTS['openrouter']['endpoint']}/models",
+        params={"output_modalities": "decisions"},
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=20,
+    )
+    response.raise_for_status()
+    body = response.json()
+    entries = body.get("data", body.get("models", []))
+    models = [
+        entry if isinstance(entry, str) else entry.get("id")
+        for entry in entries
+        if isinstance(entry, str) or (isinstance(entry, dict) and isinstance(entry.get("id"), str))
+    ]
+    return sorted(set(models), key=str.casefold)
+
+
+def test_decision_model(model: str) -> dict[str, Any]:
+    """Send a minimal judgment using OpenRouter's dedicated Decisions API."""
+    api_key = get_api_key("openrouter")
+    if not api_key:
+        raise RuntimeError("The OpenRouter API key is not configured in the server environment")
+    response = httpx.post(
+        f"{DEFAULTS['openrouter']['endpoint']}/decisions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={
+            "model": model,
+            "state": {"statement": "Water is wet."},
+            "questions": {
+                "is_accurate": {
+                    "type": "noul",
+                    "instructions": "Is the statement accurate?",
+                    "criteria": {
+                        "true": "The statement is generally accurate.",
+                        "false": "The statement is not generally accurate.",
+                    },
+                }
+            },
+        },
+        timeout=45,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
 class ConfiguredLLM(Runnable[Any, Any]):
     """Resolve provider/model at invocation so admin changes apply immediately."""
 

@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 from core.menu import menu_sections
 from core.render import render_section
 from database import get_db
-from graphs.llm import DEFAULTS, get_api_key, list_models, make_llm
+from graphs.llm import (
+    DEFAULTS,
+    get_api_key,
+    list_decision_models,
+    list_models,
+    make_llm,
+    test_decision_model,
+)
 from graphs.prompts import correction_prompt
 from models.ai_settings import AiSettings
 from routers.auth import require_admin
@@ -17,10 +24,16 @@ from routers.auth import require_admin
 router = APIRouter(tags=["ai-settings"])
 Admin = Annotated[dict, Depends(require_admin)]
 DB = Annotated[Session, Depends(get_db)]
+DEFAULT_DECISION_MODEL = "perplexity/pplx-decider-v1.3:free"
 
 
 class AiSettingsUpdate(BaseModel):
     provider: Literal["opencode", "openrouter"]
+    model: str = Field(min_length=1, max_length=255, pattern=r".*\S.*")
+
+
+class DecisionModelSettingsUpdate(BaseModel):
+    provider: Literal["openrouter"] = "openrouter"
     model: str = Field(min_length=1, max_length=255, pattern=r".*\S.*")
 
 
@@ -32,7 +45,13 @@ class AiConnectionTest(BaseModel):
 def _settings_row(db: Session) -> AiSettings:
     row = db.get(AiSettings, 1)
     if row is None:
-        row = AiSettings(id=1, provider="openrouter", model=DEFAULTS["openrouter"]["model"])
+        row = AiSettings(
+            id=1,
+            provider="openrouter",
+            model=DEFAULTS["openrouter"]["model"],
+            decision_provider="openrouter",
+            decision_model=DEFAULT_DECISION_MODEL,
+        )
         db.add(row)
         db.commit()
         db.refresh(row)
@@ -57,6 +76,9 @@ def get_ai_settings(_: Admin, db: DB, provider: Literal["opencode", "openrouter"
         "provider": row.provider,
         "model": row.model,
         "keyConfigured": bool(get_api_key(key_provider)),
+        "decisionProvider": row.decision_provider,
+        "decisionModel": row.decision_model,
+        "decisionKeyConfigured": bool(get_api_key(row.decision_provider)),
         "providers": [
             {"id": provider, "label": details["label"]}
             for provider, details in DEFAULTS.items()
@@ -77,6 +99,19 @@ def update_ai_settings(body: AiSettingsUpdate, _: Admin, db: DB):
     }
 
 
+@router.put("/api/admin/ai-settings/decision-model")
+def update_decision_model_settings(body: DecisionModelSettingsUpdate, _: Admin, db: DB):
+    row = _settings_row(db)
+    row.decision_provider = body.provider
+    row.decision_model = body.model.strip()
+    db.commit()
+    return {
+        "provider": row.decision_provider,
+        "model": row.decision_model,
+        "keyConfigured": bool(get_api_key(row.decision_provider)),
+    }
+
+
 @router.get("/api/admin/ai-settings/models")
 def get_ai_models(provider: Literal["opencode", "openrouter"], _: Admin):
     try:
@@ -85,6 +120,16 @@ def get_ai_models(provider: Literal["opencode", "openrouter"], _: Admin):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not load models: {exc}") from exc
+
+
+@router.get("/api/admin/ai-settings/decision-models")
+def get_decision_models(_: Admin):
+    try:
+        return {"models": list_decision_models()}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not load decision models: {exc}") from exc
 
 
 @router.post("/api/admin/ai-settings/test")
@@ -98,3 +143,15 @@ def test_ai_connection(body: AiConnectionTest, _: Admin):
         return {"ok": True, "response": response.content}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"AI connection failed: {exc}") from exc
+
+
+class DecisionModelConnectionTest(BaseModel):
+    model: str = Field(min_length=1, max_length=255, pattern=r".*\S.*")
+
+
+@router.post("/api/admin/ai-settings/decision-model/test")
+def test_decision_model_connection(body: DecisionModelConnectionTest, _: Admin):
+    try:
+        return {"ok": True, "result": test_decision_model(body.model.strip())}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Decision model test failed: {exc}") from exc

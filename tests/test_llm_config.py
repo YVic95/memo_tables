@@ -78,3 +78,52 @@ def test_model_catalog_keeps_openrouter_ids_and_canonicalizes_opencode(monkeypat
 
     assert llm_module.list_models("opencode") == ["claude-model", "gemma-model"]
     assert llm_module.list_models("openrouter") == ["anthropic/claude-model", "google/gemma-model"]
+
+
+def test_decision_model_catalog_uses_decisions_modality_filter(monkeypatch):
+    import graphs.llm as llm_module
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": [{"id": "perplexity/pplx-decider-v1.3:free"}]}
+
+    calls = []
+    monkeypatch.setattr(llm_module, "get_api_key", lambda _provider: "test-key")
+    monkeypatch.setattr(
+        llm_module.httpx,
+        "get",
+        lambda *args, **kwargs: (calls.append((args, kwargs)) or Response()),
+    )
+
+    assert llm_module.list_decision_models() == ["perplexity/pplx-decider-v1.3:free"]
+    assert calls[0][1]["params"] == {"output_modalities": "decisions"}
+
+
+def test_decision_model_connection_uses_decisions_endpoint(monkeypatch):
+    import graphs.llm as llm_module
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "model": "perplexity/pplx-decider-v1.3:free",
+                "answers": {"is_accurate": {"noul": 0.99}},
+            }
+
+    calls = []
+    monkeypatch.setattr(llm_module, "get_api_key", lambda _provider: "test-key")
+    monkeypatch.setattr(
+        llm_module.httpx,
+        "post",
+        lambda *args, **kwargs: (calls.append((args, kwargs)) or Response()),
+    )
+
+    result = llm_module.test_decision_model("perplexity/pplx-decider-v1.3:free")
+
+    assert result["answers"]["is_accurate"]["noul"] == 0.99
+    assert calls[0][0][0].endswith("/decisions")
