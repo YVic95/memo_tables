@@ -1,0 +1,31 @@
+<h1 id="content-heading">Rule Exercise Templates</h1>
+<p>Start from a lesson, then choose one of its grammar rules. First plan exercise types; then generate, revise, prioritize, and approve each template separately. A rule can appear under multiple lessons. This does not create learner exercises.</p>
+<div id="exercise-templates-app" class="exercise-templates-app">
+    <div id="exercise-template-status" role="status" aria-live="polite">Loading lessons…</div>
+    <div class="exercise-template-layout">
+        <aside class="exercise-template-lesson-sidebar">
+            <h2>Lessons</h2>
+            <p class="exercise-priority-help">Lessons follow their saved order. Rules are listed beneath every lesson they teach.</p>
+            <label for="exercise-lesson-search">Find lesson or rule</label>
+            <input id="exercise-lesson-search" type="search" placeholder="Search lessons and rules…">
+            <div class="exercise-template-filters">
+                <label for="exercise-type-filter">Exercise type</label>
+                <select id="exercise-type-filter"><option value="all">All types</option></select>
+                <label for="exercise-priority-filter">Template priority</label>
+                <select id="exercise-priority-filter">
+                    <option value="all">All priorities</option><option value="high">High</option>
+                    <option value="medium">Medium</option><option value="low">Low</option>
+                </select>
+                <label for="exercise-template-status-filter">Template status</label>
+                <select id="exercise-template-status-filter">
+                    <option value="all">All rules</option><option value="saved">Approved template</option>
+                    <option value="missing">No approved template</option>
+                </select>
+            </div>
+            <div id="exercise-lesson-list" aria-live="polite">Loading lessons…</div>
+        </aside>
+        <section class="exercise-template-editor" aria-label="Selected grammar rule template">
+            <div id="exercise-rule-detail"><p>Select a grammar rule under a lesson to inspect or create its template.</p></div>
+        </section>
+    </div>
+</div>

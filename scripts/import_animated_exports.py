@@ -46,6 +46,7 @@ CATEGORY_BY_PREFIX = {
     "05-Spanish-verbs": "verb",
     "06-Spanish-prepositions": "preposition",
     "07-Spanish-adverbs": "adverb",
+    "08-Spanish-numbers": "numeral",
 }
 
 MARKDOWN_ASSET_RE = re.compile(r"!\[[^\]]*\]\(\s*asset:([^)\s]+)\s*\)")
@@ -968,11 +969,12 @@ def _persist_all(
     category_ids: dict[str, uuid.UUID],
     s3,
     bucket: str,
+    lesson_order_start: int = 1,
 ) -> None:
     upload_packages = [(package, assets) for package, _, assets in prepared]
     uploaded, skipped = _upload_assets(s3, bucket, upload_packages)
     scenarios_created = steps_created = timings_created = rows_created = 0
-    for lesson_order, (package, _, assets) in enumerate(prepared, start=1):
+    for lesson_order, (package, _, assets) in enumerate(prepared, start=lesson_order_start):
         step_count, timing_count, asset_count = _persist_package(
             package, assets, language_pair_id, category_ids[package.category_slug], lesson_order
         )
@@ -997,6 +999,12 @@ def main() -> int:
     parser.add_argument("--animation-root", type=Path, default=ANIMATION_ROOT)
     parser.add_argument("--frontend-root", type=Path, default=FRONTEND_ROOT)
     parser.add_argument("--quality", type=int, default=88)
+    parser.add_argument(
+        "--lesson-order-start",
+        type=int,
+        default=1,
+        help="Assign this order to the first discovered package (useful when importing a selected subset)",
+    )
     args = parser.parse_args()
 
     if not 1 <= args.quality <= 100:
@@ -1023,7 +1031,14 @@ def main() -> int:
             print("Dry run only. Re-run with --apply to upload and persist these packages.")
             return 0
         s3 = _make_s3_client()
-        _persist_all(prepared, language_pair_id, category_ids, s3, BUCKET_DEFAULT)
+        _persist_all(
+            prepared,
+            language_pair_id,
+            category_ids,
+            s3,
+            BUCKET_DEFAULT,
+            lesson_order_start=args.lesson_order_start,
+        )
     return 0
 
 

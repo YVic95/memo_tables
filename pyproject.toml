@@ -17,6 +17,7 @@ dependencies = [
     "langgraph-cli[inmem]>=0.4.31",
     "langsmith>=0.8.11",
     "pgvector>=0.4.2",
+    "pillow>=13.0.0",
     "psycopg2>=2.9.12",
     "psycopg[binary]>=3.3.4",
     "pycountry>=26.2.16",

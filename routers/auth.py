@@ -52,7 +52,7 @@ def login(body: LoginRequest, response: Response):
         httponly=True,      # JS can't read it — mitigates XSS token theft
         secure=False,       # set True once you're on https in prod
         samesite="lax",
-        max_age=60 * 60,    # match Supabase token expiry
+        max_age=60 * 60 * 24 * 7,    # match Supabase token expiry (jwt_expiry in supabase/config.toml: 1 week)
         path="/",
     )
 
