@@ -252,3 +252,62 @@ class TestCanonicalRuleIdIsNotUnique:
                     "'memo_tables_write_admin_video_scenario_assets')"
                 )
             ).scalar_one() == 2
+
+    def test_exercise_schema_tables_have_rls_after_upgrade(self, migrated_postgres):
+        migrated_postgres.upgrade("head")
+        tables = (
+            "sentence_segments",
+            "sentence_segment_translations",
+            "sentence_wrong_variants",
+            "exercises",
+            "exercise_items",
+            "exercise_item_options",
+            "exercise_pairs",
+            "exercise_axes",
+            "exercise_table_cells",
+            "exercise_table_cell_parts",
+            "exercise_cell_part_options",
+            "exercise_table_cell_sentences",
+            "exercise_table_cell_blanks",
+        )
+
+        with migrated_postgres.engine.connect() as connection:
+            for table in tables:
+                assert connection.execute(
+                    text(
+                        "select relrowsecurity from pg_class "
+                        "where oid = (:table)::regclass"
+                    ),
+                    {"table": f"public.{table}"},
+                ).scalar_one(), table
+                assert connection.execute(
+                    text(
+                        "select count(*) from pg_policies "
+                        "where schemaname = 'public' and tablename = :table "
+                        "and policyname in (:read_policy, :write_policy)"
+                    ),
+                    {
+                        "table": table,
+                        "read_policy": f"memo_tables_read_authenticated_{table}",
+                        "write_policy": f"memo_tables_write_admin_{table}",
+                    },
+                ).scalar_one() == 2, table
+
+            exercise_constraints = set(
+                connection.execute(
+                    text(
+                        "select conname from pg_constraint "
+                        "where conname in ("
+                        "'uq_base_words_language_text_category', "
+                        "'uq_word_rule_assignments_word_rule', "
+                        "'uq_word_forms_assignment_row', "
+                        "'ck_word_forms_single_token')"
+                    )
+                ).scalars()
+            )
+            assert exercise_constraints == {
+                "uq_base_words_language_text_category",
+                "uq_word_rule_assignments_word_rule",
+                "uq_word_forms_assignment_row",
+                "ck_word_forms_single_token",
+            }
