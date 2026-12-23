@@ -7,6 +7,7 @@ menu_sections = [
     {"label": "AI Settings", "url": "/admin-panel/ai-settings", "logo": "fa-sliders"},
     {"label": "Lesson Rule Mapping", "url": "/admin-panel/lesson-rule-mapping", "logo": "fa-diagram-project"},
     {"label": "Exercise Templates", "url": "/admin-panel/exercise-templates", "logo": "fa-wand-magic-sparkles"},
+    {"label": "Relationship Explorer", "url": "/admin-panel/exercise-relationships", "logo": "fa-diagram-project"},
     # {"label": "Words", "url": "/admin-panel/words"},
     # {"label": "Exercises", "url": "/admin-panel/exercises"},
 ]

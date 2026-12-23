@@ -1,0 +1,34 @@
+<link rel="stylesheet" href="/static/css/focused-relationship-explorer.css?v=7">
+<script src="/static/js/focused_relationship_explorer.js?v=8" defer></script>
+
+<section class="focused-explorer" aria-labelledby="relationship-heading">
+    <header class="focused-header">
+        <div>
+            <p class="focused-eyebrow">READ-ONLY · LIVE DATABASE DATA</p>
+            <h1 id="relationship-heading">Relationship explorer</h1>
+            <p class="focused-subtitle">Start with one word, rule, or exercise. Follow only the connections you need.</p>
+        </div>
+        <div class="focused-view-tabs" role="tablist" aria-label="Browse entity type">
+            <button type="button" role="tab" aria-selected="true" class="is-active" data-browser-mode="words"><i class="fa-solid fa-font"></i> Words <span data-count="words">—</span></button>
+            <button type="button" role="tab" aria-selected="false" data-browser-mode="rules"><i class="fa-solid fa-book-open"></i> Rules <span data-count="rules">—</span></button>
+            <button type="button" role="tab" aria-selected="false" data-browser-mode="exercises"><i class="fa-solid fa-shapes"></i> Exercises <span data-count="exercises">—</span></button>
+        </div>
+    </header>
+
+    <div class="focused-layout">
+        <aside class="entity-browser" aria-label="Browse entities">
+            <div class="browser-heading"><div><h2 id="browser-title">Base words</h2><span id="browser-count">Loading…</span></div><i class="fa-solid fa-list"></i></div>
+            <label class="browser-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="entity-search" type="search" aria-label="Filter this list" placeholder="Search…" autocomplete="off"></label>
+            <div id="entity-filter-controls" class="entity-filter-controls" aria-label="Filter entities"></div>
+            <div id="entity-list" class="entity-list"></div>
+            <button type="button" id="load-more-entities" class="load-more-entities" hidden>Load more</button>
+            <p class="browser-footnote">Choose one entity to inspect its direct relationships.</p>
+        </aside>
+
+        <main id="relationship-detail" class="relationship-detail" aria-live="polite">
+            <div class="detail-empty">Loading database relationships…</div>
+        </main>
+    </div>
+
+    <footer class="focused-footnote"><i class="fa-solid fa-circle-info"></i> This page reads the current database only. Guidance blueprints and persisted learner exercises are shown separately; they are not interchangeable. An empty section means no matching records are stored yet. Nothing here is editable or saved.</footer>
+</section>
