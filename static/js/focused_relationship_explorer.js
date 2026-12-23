@@ -50,9 +50,12 @@
             button.setAttribute("aria-selected", String(active));
             const count = button.querySelector("[data-count]");
             if (!count) return;
-            const value = state.mode === "exercises"
-                ? (Number(state.counts.guidance || 0) + Number(state.counts.learnerExercises || 0))
-                : state.counts[state.mode];
+            const mode = button.dataset.browserMode;
+            const value = mode === "exercises"
+                ? (state.counts.guidance === undefined && state.counts.learnerExercises === undefined
+                    ? undefined
+                    : Number(state.counts.guidance || 0) + Number(state.counts.learnerExercises || 0))
+                : state.counts[mode];
             count.textContent = value ?? "—";
         });
     }
