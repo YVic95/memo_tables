@@ -1,0 +1,65 @@
+<link rel="stylesheet" href="/static/css/word-ingestion.css?v=6">
+<script src="/static/js/word-ingestion.js?v=9" defer></script>
+<section class="word-ingestion" aria-label="Word ingestion">
+  <header class="wi-head">
+    <h1>Word ingestion — paradigm tables</h1>
+    <p>Ensure every rule's paradigm table rows exist, derived from its saved exercise-template blueprints.</p>
+  </header>
+
+  <div class="card">
+    <h2>Order of work — forced sequence
+      <span class="wi-help" tabindex="0" data-tip="Step 1's Proceed stays blocked until every rule that should have rows (its blueprints define them) actually has them — no mismatches either. Rules with no expected rows don't block it. Reset returns a step to pending and re-locks later steps.">?</span>
+    </h2>
+    <div id="wiSequence"><div class="empty">Loading sequence…</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Paradigm tables per rule
+      <span class="wi-help" tabindex="0" data-tip="One row per grammar rule in the database. Expected rows come from each rule's saved exercise-template blueprints; populated rows are GrammarRuleRows already in the database. The bar shows populated ÷ expected. Rules without paradigm rows in any blueprint stay blocked until the separate table-generation flow runs.">?</span>
+    </h2>
+    <div id="wiSummary" class="stat-row"><span class="muted small">Loading…</span></div>
+
+    <div class="toolbar">
+      <div class="chips" id="wiFilterChips">
+        <button type="button" data-filter="" class="is-active">All rules</button>
+        <button type="button" data-filter="ready">Ready</button>
+        <button type="button" data-filter="missing">Missing rows</button>
+        <button type="button" data-filter="complete">Populated ✓</button>
+        <button type="button" data-filter="blocked_no_blueprint_rows">Blocked</button>
+      </div>
+      <input id="wiSearch" type="search" placeholder="Search rule name…" aria-label="Search rules">
+    </div>
+
+    <div class="wi-tablewrap">
+      <table class="wi-table">
+        <thead><tr>
+          <th>Rule</th><th>Category</th><th>Source</th><th class="num">Expected</th><th class="num">Populated</th>
+          <th style="min-width:150px">Coverage</th><th>Missing rows</th><th>Steps</th><th>Status</th>
+        </tr></thead>
+        <tbody id="wiRulesBody"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="actions">
+      <button class="btn" id="wiEnsureBtn" type="button">Create missing rows</button>
+      <span class="wi-help" tabindex="0" data-tip="Writes GrammarRuleRows for ready rules only. Existing rows and label mismatches are never overwritten; blocked rules are untouched.">?</span>
+    </div>
+    <div class="stage-note" id="wiStatus" role="status"></div>
+  </div>
+
+  <div class="modal-overlay" id="wi-ensure-modal-overlay" aria-hidden="true">
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="wi-ensure-modal-title">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h3 id="wi-ensure-modal-title">Create missing rows?</h3>
+          <button type="button" class="close-button" data-wi-modal-close aria-label="Close">&times;</button>
+        </div>
+        <p id="wi-ensure-modal-text">Create missing GrammarRuleRows from blueprint expectations? Existing rows will not be overwritten.</p>
+        <div class="modal-buttons">
+          <button type="button" data-wi-modal-close>Cancel</button>
+          <button type="submit" id="wi-confirm-ensure">Create rows</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

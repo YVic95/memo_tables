@@ -473,6 +473,24 @@ def test_derive_from_per_part_source_rejoins_full_form():
     assert derived["table"]["cells"][1][0]["value"] == ["nos", "lavamos"]
 
 
+def test_derive_grid_example_preserves_row_coordinates():
+    source = {"table": {
+        "rows": [{"id": "r1", "label": "yo", "translation": "I", "table_no": 2, "position": 0},
+                 {"id": "r2", "label": "nosotros", "translation": "we", "table_no": 2, "position": 3}],
+        "columns": [{"id": "c1", "label": "hablar", "translation": "to speak"}],
+        "baseWords": ["hablar"],
+        "kinds": ["wordTransformation"],
+        "cells": [
+            [{"value": ["hablo"], "slots": [{"kind": "wordTransformation", "value": "hablo", "baseWordIndex": 0}]}],
+            [{"value": ["hablamos"], "slots": [{"kind": "wordTransformation", "value": "hablamos", "baseWordIndex": 0}]}],
+        ],
+    }}
+    derived = derive_grid_example(source, "wordTransformation")
+    assert derived["table"]["rows"][0]["table_no"] == 2
+    assert derived["table"]["rows"][0]["position"] == 0
+    assert derived["table"]["rows"][1]["position"] == 3
+
+
 def test_derive_variant_selection_auxiliary_grid_is_not_reflexive_mixed():
     source = {"table": {
         "rows": [{"id": "r1", "label": "yo", "translation": "I"},

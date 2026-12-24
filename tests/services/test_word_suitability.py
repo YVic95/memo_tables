@@ -1,0 +1,233 @@
+import pytest
+
+from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+from models.grammar_rule_video_scenario_steps import GrammarRuleVideoScenarioStep
+from models.grammar_rules import GrammarRule
+from models.language_pairs import LanguagePair
+from models.video_scenario_steps import VideoScenarioStep
+from models.video_scenarios import VideoScenario
+from models.word_categories import WordCategory
+
+
+def fake_decider(probabilities):
+    def decide(state, questions):
+        answers = {}
+        for key in questions:
+            probability = probabilities.get(key, 0.01)
+            answers[key] = {
+                "probability": probability,
+                "label": probability >= 0.5,
+                "confident": probability >= 0.9 or probability <= 0.1,
+                "source_model": "fake-decider",
+                "tier": 2,
+                "raw": {"type": "noul", "noul": probability},
+            }
+        return {
+            "answers": answers,
+            "escalation_trail": [{"tier": 2, "status": "ok"}],
+            "primary_model": "fake-decider",
+        }
+
+    return decide
+
+
+def _link_step(db_session, rule, scenario, *, number, category_id):
+    step = VideoScenarioStep(
+        scenario_id=scenario.id,
+        word_category_id=category_id,
+        step_key=f"step-{number}",
+        step_number=number,
+        title=f"Step {number}",
+        description="Teaches the thing",
+    )
+    db_session.add(step)
+    db_session.commit()
+    db_session.refresh(step)
+    db_session.add(
+        GrammarRuleVideoScenarioStep(grammar_rule_id=rule.id, step_id=step.id)
+    )
+    db_session.commit()
+    return step
+
+
+@pytest.fixture()
+def lesson(db_session, language_es, language_en):
+    pair = LanguagePair(native_language_id=language_en.id, target_language_id=language_es.id)
+    db_session.add(pair)
+    db_session.commit()
+    db_session.refresh(pair)
+    scenario = VideoScenario(
+        language_pair_id=pair.pair_id, lesson_order=1, name="Lesson 1 — Articles & gender"
+    )
+    db_session.add(scenario)
+    db_session.commit()
+    db_session.refresh(scenario)
+    return scenario
+
+
+@pytest.fixture()
+def noun_template(db_session, grammar_rule):
+    db_session.add(
+        GrammarRuleExerciseTemplate(
+            grammar_rule_id=grammar_rule.id,
+            template={
+                "schema_version": 1,
+                "learning_objective": "gender",
+                "exercise_blueprints": [
+                    {
+                        "kind": "table",
+                        "priority": "high",
+                        "word_types": ["noun"],
+                        "rationale": "gender table",
+                        "blueprint": "two-row gender table",
+                        "sources": [],
+                        "example": {},
+                        "annotations": [],
+                        "image_hints": [],
+                        "image_assets": [],
+                    },
+                    {
+                        "kind": "translationMatch",
+                        "priority": "medium",
+                        "word_types": [],
+                        "rationale": "unclassified blueprint",
+                        "blueprint": "?",
+                        "sources": [],
+                        "example": {},
+                        "annotations": [],
+                        "image_hints": [],
+                        "image_assets": [],
+                    },
+                    {
+                        "kind": "sentenceGapChoice",
+                        "priority": "medium",
+                        "word_types": ["verb"],
+                        "rationale": "verb-only blueprint",
+                        "blueprint": "?",
+                        "sources": [],
+                        "example": {},
+                        "annotations": [],
+                        "image_hints": [],
+                        "image_assets": [],
+                    },
+                ],
+            },
+        )
+    )
+    db_session.commit()
+
+
+class TestSuitabilityReport:
+    def test_fanout_bands_and_log(
+        self, db_session, language_es, word_category, grammar_rule, lesson, noun_template
+    ):
+        from services.word_suitability import build_suitability_report
+
+        _link_step(db_session, grammar_rule, lesson, number=1, category_id=word_category.id)
+        _link_step(db_session, grammar_rule, lesson, number=2, category_id=word_category.id)
+
+        report = build_suitability_report(
+            db_session,
+            "mesa",
+            word_category_slug="noun",
+            language_id=language_es.id,
+            properties={"has_translation": False},
+            decider=fake_decider({"cand_000": 0.95, "cand_001": 0.6}),
+        )
+        assert len(report["candidates"]) == 2
+        assert [c["band"] for c in report["candidates"]] == ["accept", "review"]
+        assert report["counts"] == {"accept": 1, "review": 1, "skip": 0}
+        assert report["candidates"][0]["kind"] == "table"
+        assert report["candidates"][0]["step_number"] == 1
+        assert len(report["excluded_unclassified"]) == 1
+        assert report["excluded_unclassified"][0]["kind"] == "translationMatch"
+        assert report["blocked_no_step"] == []
+
+        from models.word_ingestion_decisions import WordIngestionDecision
+
+        rows = (
+            db_session.query(WordIngestionDecision)
+            .filter_by(family="suitability")
+            .order_by(WordIngestionDecision.question_key)
+            .all()
+        )
+        assert len(rows) == 2
+        assert rows[0].exercise_kind == "table"
+        assert rows[0].grammar_rule_id == grammar_rule.id
+        assert rows[0].scenario_step_id is not None
+
+    def test_rule_without_steps_is_blocked(
+        self, db_session, language_es, language_en, word_category, canonical_rule
+    ):
+        from services.word_suitability import build_suitability_report
+
+        verb_category = WordCategory(name="Verbs", slug="verb")
+        db_session.add(verb_category)
+        db_session.commit()
+        db_session.refresh(verb_category)
+        rule = GrammarRule(
+            name="Present verbs",
+            language_id=language_es.id,
+            word_category_id=verb_category.id,
+            canonical_rule_id=canonical_rule.id,
+        )
+        db_session.add(rule)
+        db_session.commit()
+        db_session.refresh(rule)
+        db_session.add(
+            GrammarRuleExerciseTemplate(
+                grammar_rule_id=rule.id,
+                template={
+                    "schema_version": 1,
+                    "learning_objective": "present",
+                    "exercise_blueprints": [
+                        {
+                            "kind": "table",
+                            "priority": "high",
+                            "word_types": ["verb"],
+                            "rationale": "present table",
+                            "blueprint": "6 persons",
+                            "sources": [],
+                            "example": {},
+                            "annotations": [],
+                            "image_hints": [],
+                            "image_assets": [],
+                        }
+                    ],
+                },
+            )
+        )
+        db_session.commit()
+
+        report = build_suitability_report(
+            db_session,
+            "hablar",
+            word_category_slug="verb",
+            language_id=language_es.id,
+            decider=fake_decider({}),
+        )
+        assert report["candidates"] == []
+        assert len(report["blocked_no_step"]) == 1
+        assert "no linked lesson step" in report["blocked_no_step"][0]["reason"]
+
+    def test_missing_probability_fails_closed_to_review(
+        self, db_session, language_es, word_category, grammar_rule, lesson, noun_template
+    ):
+        from services.word_suitability import band_of, build_suitability_report
+
+        assert band_of(None) == "review"
+        _link_step(db_session, grammar_rule, lesson, number=1, category_id=word_category.id)
+
+        def no_answers(state, questions):
+            return {"answers": {}, "escalation_trail": [], "primary_model": "fake"}
+
+        report = build_suitability_report(
+            db_session,
+            "mesa",
+            word_category_slug="noun",
+            language_id=language_es.id,
+            decider=no_answers,
+            log_decisions=False,
+        )
+        assert report["candidates"][0]["band"] == "review"
+        assert report["candidates"][0]["probability"] is None

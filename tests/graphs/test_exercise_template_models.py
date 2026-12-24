@@ -68,6 +68,13 @@ def _generated(kind="variantSelection", priority="high", example=None):
             ],
         }}
     example = _nest_flat_example(example, kind)
+    # Generated rows carry their GrammarRuleRow coordinates (plan §11.8).
+    table = example.get("table") if isinstance(example, dict) else None
+    if isinstance(table, dict):
+        for index, row in enumerate(table.get("rows") or []):
+            if isinstance(row, dict):
+                row.setdefault("table_no", 1)
+                row.setdefault("position", index)
     return {
         "can_generate": True,
         "unavailable_reason": "",
@@ -96,6 +103,47 @@ def test_plan_lists_candidate_types_without_examples_and_rejects_duplicates():
             "candidates": [_candidate(), _candidate()],
             "excluded": [],
         })
+
+
+def _generated_payload_without_row_coordinates():
+    payload = _generated()
+    example = json.loads(payload["blueprint"]["example_json"])
+    for row in example["table"]["rows"]:
+        row.pop("table_no", None)
+        row.pop("position", None)
+    payload["blueprint"]["example_json"] = json.dumps(example)
+    return payload
+
+
+def test_generated_rows_require_table_coordinates():
+    proposal = GeneratedBlueprintProposal.model_validate(_generated_payload_without_row_coordinates())
+    with pytest.raises(ValueError, match="table_no and position"):
+        proposal.blueprint.to_blueprint()
+
+
+def test_legacy_rows_without_coordinates_still_validate_as_stored_blueprint():
+    blueprint = GeneratedBlueprintProposal.model_validate(_generated()).blueprint.to_blueprint()
+    data = blueprint.model_dump(mode="json")
+    for row in data["example"]["table"]["rows"]:
+        row.pop("table_no", None)
+        row.pop("position", None)
+    # Older saved templates remain readable; coordinates are a fallback-free
+    # enhancement for generated output only.
+    assert ExerciseBlueprint.model_validate(data).kind == blueprint.kind
+
+
+def test_axis_coordinates_must_be_paired_valid_and_unique():
+    blueprint = GeneratedBlueprintProposal.model_validate(_generated()).blueprint.to_blueprint()
+    for mutate in (
+        lambda rows: rows[0].pop("position"),
+        lambda rows: rows[0].update(table_no=0),
+        lambda rows: rows[0].update(position=-1),
+        lambda rows: rows.append(dict(rows[0])),
+    ):
+        data = blueprint.model_dump(mode="json")
+        mutate(data["example"]["table"]["rows"])
+        with pytest.raises(ValidationError):
+            ExerciseBlueprint.model_validate(data)
 
 
 def test_generated_blueprint_decodes_to_stored_template():

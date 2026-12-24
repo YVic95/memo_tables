@@ -26,6 +26,7 @@ from routers.ai_settings import router as ai_settings_router
 from routers.lesson_rule_mapping import router as lesson_rule_mapping_router
 from routers.exercise_templates import router as exercise_templates_router
 from routers.exercise_relationships import router as exercise_relationships_router
+from routers.word_ingestion import router as word_ingestion_router
 from routers.video_lessons import router as video_lessons_router
 from core.checkpointer import setup_checkpointer
 
@@ -66,6 +67,7 @@ app.include_router(ai_settings_router)
 app.include_router(lesson_rule_mapping_router)
 app.include_router(exercise_templates_router)
 app.include_router(exercise_relationships_router)
+app.include_router(word_ingestion_router)
 
 # redirect to the login if cookie is expired
 @app.exception_handler(FastAPIHTTPException)
