@@ -30,6 +30,19 @@ from models.video_scenario_subtitle_tracks import VideoScenarioSubtitleTrack
 from models.grammar_rule_video_scenario_steps import GrammarRuleVideoScenarioStep
 from models.ai_settings import AiSettings
 from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+from models.exercises import Exercise
+from models.exercise_axes import ExerciseAxis
+from models.exercise_table_cells import ExerciseTableCell
+from models.exercise_table_cell_parts import ExerciseTableCellPart
+from models.exercise_cell_part_options import ExerciseCellPartOption
+from models.exercise_table_cell_sentences import ExerciseTableCellSentence
+from models.exercise_table_cell_blanks import ExerciseTableCellBlank
+from models.exercise_items import ExerciseItem
+from models.exercise_item_options import ExerciseItemOption
+from models.exercise_pairs import ExercisePair
+from models.sentence_segments import SentenceSegment
+from models.sentence_segment_translations import SentenceSegmentTranslation
+from models.sentence_wrong_variants import SentenceWrongVariant
 from models.waiting_list_entries import WaitingListEntry
 
 # Register a SQLite-compatible compilation for the PostgreSQL UUID type

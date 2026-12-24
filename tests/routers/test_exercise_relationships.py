@@ -136,7 +136,9 @@ def test_relationship_explorer_reads_live_database_records():
         )
         assert learner_catalog.status_code == 200
         assert learner_catalog.json()["items"] == []
-        assert learner_catalog.json()["exerciseStorageReady"] is False
+        # Learner tables are registered ORM models now, so create_all
+        # provides storage (previously the explorer reported not-ready).
+        assert learner_catalog.json()["exerciseStorageReady"] is True
     finally:
         app.dependency_overrides.clear()
         db_session.close()

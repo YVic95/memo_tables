@@ -16,6 +16,9 @@ from crud.table_data import (
     create_word_form_translation,
     create_sentence,
     create_sentence_translation,
+    get_or_create_grammar_rule_row,
+    get_or_create_sentence,
+    get_or_create_sentence_translation,
     create_word_form_sentence,
 )
 from models.grammar_rules import GrammarRule
@@ -241,6 +244,29 @@ class TestCreateGrammarRuleRow:
         assert row.position == 0
 
 
+class TestGetOrCreateGrammarRuleRow:
+    def test_returns_existing_row_at_same_table_and_position(self, db_session, grammar_rule):
+        first = get_or_create_grammar_rule_row(db_session, grammar_rule.id, "Singular", None, 1, 0)
+        second = get_or_create_grammar_rule_row(db_session, grammar_rule.id, "Singular", None, 1, 0)
+
+        assert first.id == second.id
+        assert _row_count(db_session, GrammarRuleRow) == 1
+
+    def test_existing_row_wins_over_different_label(self, db_session, grammar_rule):
+        first = get_or_create_grammar_rule_row(db_session, grammar_rule.id, "Singular", None, 1, 0)
+        again = get_or_create_grammar_rule_row(db_session, grammar_rule.id, "Plural", None, 1, 0)
+
+        assert again.id == first.id
+        assert again.label == "Singular"
+        assert _row_count(db_session, GrammarRuleRow) == 1
+
+    def test_distinct_positions_create_distinct_rows(self, db_session, grammar_rule):
+        get_or_create_grammar_rule_row(db_session, grammar_rule.id, "Singular", None, 1, 0)
+        get_or_create_grammar_rule_row(db_session, grammar_rule.id, "Plural", None, 1, 1)
+
+        assert _row_count(db_session, GrammarRuleRow) == 2
+
+
 class TestCreateGrammarRuleRowTranslation:
     def test_creates_row_translation(self, db_session, grammar_rule, language_en):
         row = create_grammar_rule_row(db_session, grammar_rule.id, "Singular", "Singular form", 1, 0)
@@ -337,6 +363,36 @@ class TestCreateSentence:
         assert sent.row_position == 0
 
 
+class TestGetOrCreateSentence:
+    def test_returns_existing_sentence_for_same_identity(self, db_session, language_es, word_category, grammar_rule):
+        first = get_or_create_sentence(
+            db_session, "El {gato} duerme", language_es.id, word_category.id, grammar_rule.id, 0
+        )
+        second = get_or_create_sentence(
+            db_session, "El {gato} duerme", language_es.id, word_category.id, grammar_rule.id, 0
+        )
+
+        assert first.id == second.id
+        assert _row_count(db_session, Sentence) == 1
+
+    def test_different_row_position_creates_new_sentence(self, db_session, language_es, word_category, grammar_rule):
+        get_or_create_sentence(db_session, "El {gato} duerme", language_es.id, word_category.id, grammar_rule.id, 0)
+        get_or_create_sentence(db_session, "El {gato} duerme", language_es.id, word_category.id, grammar_rule.id, 1)
+
+        assert _row_count(db_session, Sentence) == 2
+
+    def test_commit_false_deduplicates_pending_sentence(self, db_session, language_es, word_category, grammar_rule):
+        first = get_or_create_sentence(
+            db_session, "El {gato} duerme", language_es.id, word_category.id, grammar_rule.id, 0, commit=False
+        )
+        second = get_or_create_sentence(
+            db_session, "El {gato} duerme", language_es.id, word_category.id, grammar_rule.id, 0, commit=False
+        )
+
+        assert first.id == second.id
+        assert _row_count(db_session, Sentence) == 1
+
+
 class TestCreateSentenceTranslation:
     def test_creates_sentence_translation(self, db_session, language_es, language_en, word_category, grammar_rule):
         sent = create_sentence(
@@ -350,6 +406,20 @@ class TestCreateSentenceTranslation:
         assert sent_trans.sentence_id == sent.id
         assert sent_trans.language_id == language_en.id
         assert sent_trans.template == "The {cat} sleeps"
+
+
+class TestGetOrCreateSentenceTranslation:
+    def test_returns_existing_translation_for_sentence_and_language(
+        self, db_session, language_es, language_en, word_category, grammar_rule
+    ):
+        sent = create_sentence(
+            db_session, "El {gato} duerme", language_es.id, word_category.id, grammar_rule.id, 0
+        )
+        first = get_or_create_sentence_translation(db_session, sent.id, language_en.id, "The {cat} sleeps")
+        second = get_or_create_sentence_translation(db_session, sent.id, language_en.id, "The {cat} sleeps")
+
+        assert first.id == second.id
+        assert _row_count(db_session, SentenceTranslation) == 1
 
 
 class TestCreateWordFormSentence:
