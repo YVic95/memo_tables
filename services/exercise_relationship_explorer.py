@@ -108,11 +108,13 @@ def _learner_exercises(
 ) -> list[dict[str, Any]]:
     if not _learner_storage_ready(db):
         return []
-    conditions = ["(:query = '' OR e.title ILIKE :pattern OR r.name ILIKE :pattern)"]
+    # ILIKE is Postgres-only; SQLite's LIKE is ASCII case-insensitive.
+    like_op = "ILIKE" if db.get_bind().dialect.name == "postgresql" else "LIKE"
+    conditions = [f"(:query = '' OR e.title {like_op} :pattern OR r.name {like_op} :pattern)"]
     params: dict[str, Any] = {"query": query, "pattern": f"%{query}%"}
     if rule_id is not None:
         conditions.append("e.grammar_rule_id = :rule_id")
-        params["rule_id"] = rule_id
+        params["rule_id"] = str(rule_id)
     rows = db.execute(
         text(
             "SELECT e.id, e.grammar_rule_id, e.scenario_step_id, e.kind, e.title, "
@@ -307,7 +309,10 @@ def _word_linked_exercises(db: Session, word_id: UUID, rule_ids: list[UUID]) -> 
         "JOIN exercise_refs refs ON refs.exercise_id = e.id "
         "WHERE e.grammar_rule_id IN :rule_ids ORDER BY r.name, e.position, e.title"
     ).bindparams(bindparam("rule_ids", expanding=True))
-    rows = db.execute(query, {"word_id": word_id, "rule_ids": rule_ids}).mappings()
+    rows = db.execute(
+        query,
+        {"word_id": str(word_id), "rule_ids": [str(rule_id) for rule_id in rule_ids]},
+    ).mappings()
     return [
         {
             "id": str(row["id"]), "type": "exercise", "source": "learner",
@@ -372,7 +377,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                     "SELECT wf.id FROM word_forms wf JOIN word_rule_assignments a "
                     "ON a.id = wf.word_rule_assignment_id WHERE a.base_word_id = :word_id) "
                     "ORDER BY s.id, ss.position LIMIT 100"
-                ), {"word_id": word.id}
+                ), {"word_id": str(word.id)}
             ).mappings().all()
             occurrences: dict[str, dict[str, Any]] = {}
             for segment in segment_rows:
@@ -504,7 +509,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "JOIN grammar_rules r ON r.id = e.grammar_rule_id "
                 "JOIN video_scenario_steps s ON s.id = e.scenario_step_id "
                 "JOIN video_scenarios vs ON vs.id = s.scenario_id WHERE e.id = :id"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().first()
         if not row:
             return None
@@ -527,7 +532,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 " UNION SELECT ss.base_word_id FROM exercise_items i JOIN sentence_wrong_variants wv ON wv.id=i.wrong_variant_id JOIN sentence_segments ss ON ss.sentence_id=wv.sentence_id WHERE i.exercise_id=:id"
                 " UNION SELECT ss.base_word_id FROM exercise_table_cell_sentences cs JOIN exercise_table_cells c ON c.id=cs.cell_id JOIN sentence_segments ss ON ss.sentence_id=cs.sentence_id WHERE c.exercise_id=:id"
                 ") SELECT bw.id, bw.text FROM referenced_words rw JOIN base_words bw ON bw.id=rw.base_word_id ORDER BY bw.text"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().all()
         cells = [dict(item) for item in db.execute(
             text(
@@ -550,7 +555,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 " AND c.row_axis_id=rax.id AND c.column_axis_id=cax.id "
                 "WHERE e.id=:id AND (c.id IS NOT NULL OR wf.id IS NOT NULL) "
                 "ORDER BY rax.position, cax.position"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().all()]
         cell_parts = db.execute(
             text(
@@ -560,7 +565,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "LEFT JOIN word_forms wf ON wf.id=p.word_form_id "
                 "LEFT JOIN base_words bw ON bw.id=p.base_word_id "
                 "WHERE c.exercise_id=:id ORDER BY c.id, p.part_index"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().all()
         part_options = db.execute(
             text(
@@ -568,7 +573,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "JOIN exercise_table_cell_parts p ON p.id=o.cell_part_id "
                 "JOIN exercise_table_cells c ON c.id=p.cell_id "
                 "WHERE c.exercise_id=:id ORDER BY p.part_index, o.position"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().all()
         options_by_part: dict[str, list[str]] = {}
         for option in part_options:
@@ -583,7 +588,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "SELECT cs.cell_id, s.template FROM exercise_table_cell_sentences cs "
                 "JOIN exercise_table_cells c ON c.id=cs.cell_id "
                 "JOIN sentences s ON s.id=cs.sentence_id WHERE c.exercise_id=:id"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().all()
         sentence_by_cell = {str(item["cell_id"]): item["template"] for item in cell_sentences}
         for cell in cells:
@@ -600,7 +605,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "LEFT JOIN sentence_segments ts ON ts.id=i.target_segment_id "
                 "LEFT JOIN sentence_wrong_variants wv ON wv.id=i.wrong_variant_id "
                 "WHERE i.exercise_id=:id ORDER BY i.position"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().all()]
         item_options = db.execute(
             text(
@@ -610,7 +615,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "LEFT JOIN sentence_wrong_variants wv ON wv.id=o.wrong_variant_id "
                 "LEFT JOIN sentences s ON s.id=o.sentence_id "
                 "WHERE i.exercise_id=:id ORDER BY i.position, o.position"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().all()
         options_by_item: dict[str, list[dict[str, Any]]] = {}
         for option in item_options:
@@ -623,7 +628,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
             text(
                 "SELECT position, word_snapshot, translation_snapshot FROM exercise_pairs "
                 "WHERE exercise_id=:id ORDER BY position"
-            ), {"id": parsed_id}
+            ), {"id": str(parsed_id)}
         ).mappings().all()
         return {
             "type": "exercise", "id": str(row["id"]), "title": row["title"],
