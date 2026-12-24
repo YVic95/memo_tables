@@ -10,9 +10,15 @@ from graphs.nodes.generate_general_table_node import generate_general_table_node
 from graphs.nodes.generate_fragmented_tables_node import generate_fragmented_tables_node
 
 load_dotenv()
-os.environ["LANGSMITH_API_KEY"] = os.getenv("LANGSMITH_API_KEY")
-os.environ["LANGSMITH_TRACING"] = "true"
-os.environ["LANGSMITH_PROJECT"] = os.getenv("LANGCHAIN_PROJECT_NAME")
+# LangSmith tracing is opt-in only (monthly trace quota): enable solely
+# when LANGSMITH_TRACING=true is set explicitly in env/.env. Never force it.
+if os.getenv("LANGSMITH_TRACING", "").lower() in ("true", "1"):
+    os.environ["LANGSMITH_API_KEY"] = os.getenv("LANGSMITH_API_KEY") or ""
+    os.environ["LANGSMITH_TRACING"] = "true"
+    os.environ["LANGSMITH_PROJECT"] = os.getenv("LANGCHAIN_PROJECT_NAME") or ""
+else:
+    os.environ["LANGSMITH_TRACING"] = "false"
+    os.environ["LANGCHAIN_TRACING_V2"] = "false"
 
 FRAGMENT_THRESHOLD = 3
 

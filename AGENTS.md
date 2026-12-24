@@ -27,7 +27,7 @@ Language-learning web app: grammar-rule content generation via LangGraph agents,
 - **Supabase** (local) — infrastructure migrations (`supabase/migrations/`), auth, Postgres on port 54322
 - **LangGraph** + **LangChain** via selectable OpenCode Go/OpenRouter models — agent graphs in `graphs/`
 - **Jinja2** + **HTMX** — server-rendered admin panel, templates in `templates/`
-- **LangSmith** tracing enabled for all graph runs
+- **LangSmith** tracing is opt-in only (`LANGSMITH_TRACING=true` in env/.env); detached by default due to monthly trace quota — never force-enable it in graph modules
 
 ## Dev commands
 
