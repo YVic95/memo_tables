@@ -44,6 +44,9 @@ from models.sentence_segments import SentenceSegment
 from models.sentence_segment_translations import SentenceSegmentTranslation
 from models.sentence_wrong_variants import SentenceWrongVariant
 from models.waiting_list_entries import WaitingListEntry
+from models.word_tasks import WordTask
+from models.word_ingestion_decisions import WordIngestionDecision
+from models.word_ingestion_sequence_steps import WordIngestionSequenceStep
 
 # Register a SQLite-compatible compilation for the PostgreSQL UUID type
 from sqlalchemy.dialects.sqlite.base import SQLiteTypeCompiler

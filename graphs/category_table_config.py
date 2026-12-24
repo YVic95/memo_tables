@@ -90,6 +90,49 @@ def adjective_avoid_phrases(entry_table: TableData) -> dict[str, str]:
     return {"avoid_phrases": ", ".join(unique)}
 
 
+# Word-ingestion pipeline routing (plan §4): closed-class (light) word types
+# have a finite inventory covered by existing rules and go through the light
+# path; open-class (full) types go through the full pipeline per word. This
+# is fixed data decided once by the admin — never asked of the decision
+# model per word (§4.4). A future word_categories.pipeline_mode column can
+# replace this dict if admin editing is wanted (Phase 5, optional).
+FULL_CLASS_SLUGS = frozenset({"noun", "verb", "adjective", "adverb"})
+LIGHT_CLASS_SLUGS = frozenset(
+    {
+        "article",
+        "preposition",
+        "conjunction",
+        "pronoun",
+        "determiner",
+        "interjection",
+        "numeral",
+        "composite",
+        "proper_noun",
+        "particle",
+    }
+)
+PIPELINE_MODES: dict[str, str] = {
+    **{slug: "full" for slug in sorted(FULL_CLASS_SLUGS)},
+    **{slug: "light" for slug in sorted(LIGHT_CLASS_SLUGS)},
+}
+
+
+def pipeline_mode_for_slug(slug: str) -> str:
+    """Return 'full' or 'light' for a word-category slug; raise if unknown."""
+    try:
+        return PIPELINE_MODES[slug]
+    except KeyError:
+        raise ValueError(f"Unknown word category slug: {slug!r}") from None
+
+
+def is_light_class_slug(slug: str) -> bool:
+    return slug in LIGHT_CLASS_SLUGS
+
+
+def is_full_class_slug(slug: str) -> bool:
+    return slug in FULL_CLASS_SLUGS
+
+
 CATEGORY_CONFIG: dict[str, CategoryConfig] = {
     "verb": CategoryConfig(prompt=generate_verb_table_prompt),
     "adverb": CategoryConfig(
