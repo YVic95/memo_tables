@@ -57,7 +57,7 @@ uv add package_name
 ```
 
 The suite runs against in-memory SQLite, so it never touches your dev database.
-Two live-Postgres checks are gated because they need Supabase running:
+Three live-Postgres checks are gated because they need Supabase running:
 
 ```sh
 # Cross-check the pg_trgm stand-in against the real extension
@@ -65,6 +65,9 @@ PG_TRGM_LIVE_CHECK=1 uv run pytest tests/test_pg_trgm.py
 
 # Run the Alembic migrations against a disposable database
 ALEMBIC_LIVE_CHECK=1 uv run pytest tests/test_alembic_migrations.py
+
+# Verify the waitlist table/RPC/RLS as anon and admin against Postgres
+WAITING_LIST_LIVE_CHECK=1 uv run pytest tests/test_waiting_list_live.py
 ```
 
 No lint or typecheck commands are configured in this repo.
