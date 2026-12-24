@@ -44,6 +44,7 @@ from models.video_scenario_subtitle_tracks import VideoScenarioSubtitleTrack
 from models.grammar_rule_video_scenario_steps import GrammarRuleVideoScenarioStep
 from models.ai_settings import AiSettings
 from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+from models.waiting_list_entries import WaitingListEntry
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
