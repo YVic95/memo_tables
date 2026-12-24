@@ -150,6 +150,37 @@ def create_grammar_rule_row(
     return row
 
 
+def get_or_create_grammar_rule_row(
+    db: Session,
+    grammar_rule_id: uuid.UUID,
+    label: str,
+    description: str | None,
+    table_no: int,
+    position: int,
+    commit: bool = True,
+) -> GrammarRuleRow:
+    """Return the row at (rule, table_no, position), creating it if absent.
+
+    An existing row is returned unchanged even if ``label`` differs —
+    callers that resolve blueprint rows compare labels themselves and
+    report mismatches (plan Step 6), rather than silently overwriting.
+    """
+    existing = (
+        db.query(GrammarRuleRow)
+        .filter(
+            GrammarRuleRow.grammar_rule_id == grammar_rule_id,
+            GrammarRuleRow.table_no == table_no,
+            GrammarRuleRow.position == position,
+        )
+        .first()
+    )
+    if existing is not None:
+        return existing
+    return create_grammar_rule_row(
+        db, grammar_rule_id, label, description, table_no, position, commit=commit
+    )
+
+
 def create_grammar_rule_row_translation(
     db: Session,
     grammar_rule_row_id: uuid.UUID,
@@ -290,6 +321,39 @@ def create_sentence(
     return sentence
 
 
+def get_or_create_sentence(
+    db: Session,
+    template: str,
+    language_id: uuid.UUID,
+    word_category_id: uuid.UUID,
+    grammar_rule_id: uuid.UUID,
+    row_position: int,
+    commit: bool = True,
+) -> Sentence:
+    """Return the sentence with this exact identity, creating it if absent.
+
+    Identity is (template, language, category, rule, row_position) — the
+    same sentence generated again on a retry reuses the existing row
+    instead of duplicating it.
+    """
+    existing = (
+        db.query(Sentence)
+        .filter(
+            Sentence.template == template,
+            Sentence.language_id == language_id,
+            Sentence.word_category_id == word_category_id,
+            Sentence.grammar_rule_id == grammar_rule_id,
+            Sentence.row_position == row_position,
+        )
+        .first()
+    )
+    if existing is not None:
+        return existing
+    return create_sentence(
+        db, template, language_id, word_category_id, grammar_rule_id, row_position, commit=commit
+    )
+
+
 def create_sentence_translation(
     db: Session,
     sentence_id: uuid.UUID,
@@ -306,6 +370,31 @@ def create_sentence_translation(
     _commit_or_flush(db, commit)
     db.refresh(sentence_translation)
     return sentence_translation
+
+
+def get_or_create_sentence_translation(
+    db: Session,
+    sentence_id: uuid.UUID,
+    language_id: uuid.UUID,
+    template: str,
+    commit: bool = True,
+) -> SentenceTranslation:
+    """Return the translation for (sentence, language), creating it if absent.
+
+    Follows get_or_create_word_translation: an existing translation is
+    returned unchanged even if ``template`` differs.
+    """
+    existing = (
+        db.query(SentenceTranslation)
+        .filter(
+            SentenceTranslation.sentence_id == sentence_id,
+            SentenceTranslation.language_id == language_id,
+        )
+        .first()
+    )
+    if existing is not None:
+        return existing
+    return create_sentence_translation(db, sentence_id, language_id, template, commit=commit)
 
 
 def create_word_form_sentence(
