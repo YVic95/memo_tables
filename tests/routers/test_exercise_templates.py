@@ -246,7 +246,7 @@ def test_generate_blueprint_keeps_admin_selected_word_types(db_session, grammar_
                     "blueprint": "Simple design.",
                     "sources": [],
                     "example_json": json.dumps({"table": {
-                        "rows": [{"id": "r1", "label": "Form", "translation": "form"}],
+                        "rows": [{"id": "r1", "label": "Form", "translation": "form", "table_no": 1, "position": 0}],
                         "columns": [{"id": "c1", "label": "Example", "translation": "example"}],
                         "kinds": ["table"],
                         "cells": [[{"value": ["la"], "slots": [{"kind": "table", "value": "la"}]}]],

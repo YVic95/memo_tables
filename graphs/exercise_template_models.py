@@ -281,12 +281,49 @@ def _slot_cells(table: dict) -> list[dict]:
     return normalized
 
 
+def _validate_axis_coordinates(entries: Any, axis_name: str, *, require: bool = False) -> None:
+    """Validate optional GrammarRuleRow coordinates on table axis entries.
+
+    Entries may carry ``table_no``/``position`` identifying the paradigm
+    row they map to (plan §11.8); when present they must come as a valid
+    pair and be unique within the axis. Legacy entries without them stay
+    readable (label+order fallback); generated rows must carry them.
+    """
+    if not isinstance(entries, list):
+        return
+    seen: set[tuple[int, int]] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        has_table_no = "table_no" in entry
+        has_position = "position" in entry
+        if has_table_no != has_position:
+            raise ValueError(f"Table {axis_name} entries must carry table_no and position together")
+        if not has_table_no:
+            if require:
+                raise ValueError(
+                    f"Generated table {axis_name} entries need table_no and position "
+                    "matching the rule's table rows supplied in context"
+                )
+            continue
+        table_no, position = entry["table_no"], entry["position"]
+        if isinstance(table_no, bool) or not isinstance(table_no, int) or table_no < 1:
+            raise ValueError(f"Table {axis_name} entry table_no must be an integer >= 1")
+        if isinstance(position, bool) or not isinstance(position, int) or position < 0:
+            raise ValueError(f"Table {axis_name} entry position must be an integer >= 0")
+        if (table_no, position) in seen:
+            raise ValueError(f"Table {axis_name} entries must not repeat (table_no, position)")
+        seen.add((table_no, position))
+
+
 def _validate_nested_table(table: dict) -> None:
     kinds = table.get("kinds")
     if not isinstance(kinds, list) or not kinds or any(kind not in _SLOT_KINDS for kind in kinds):
         raise ValueError("Nested tables need table.kinds: a non-empty list of table exercise kinds (repeats allowed)")
     rows = table.get("rows") if isinstance(table.get("rows"), list) else []
     columns = table.get("columns") if isinstance(table.get("columns"), list) else []
+    _validate_axis_coordinates(rows, "rows")
+    _validate_axis_coordinates(columns, "columns")
     cells = table.get("cells") or []
     if len(cells) != len(rows) or any(not isinstance(row, list) or len(row) != len(columns) for row in cells):
         raise ValueError("Nested table cells must be a rectangular array aligned with rows and columns")
@@ -696,6 +733,13 @@ class ExerciseBlueprint(StrictModel):
                     "Conjugated-verb grids must put persons as rows and verbs as columns, "
                     "never persons as columns"
                 )
+
+        # Generated rows are the paradigm axis: they must identify their
+        # GrammarRuleRow by (table_no, position) from the supplied context.
+        # Columns are base words, so coordinates there stay optional.
+        if self.kind in {"table", "wordTransformation", "sentenceTransformation", "variantSelection"}:
+            _validate_axis_coordinates(table.get("rows"), "rows", require=True)
+            _validate_axis_coordinates(table.get("columns"), "columns")
 
     @model_validator(mode="after")
     def validate_example_and_images(self):
