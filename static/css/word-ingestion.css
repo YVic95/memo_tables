@@ -1,0 +1,64 @@
+/* Real Word Ingestion screen — visual language matched to the Phase 0
+   prototype (word-ingestion-prototype.css): same palette, cards, pills,
+   chips, flow steps and stat boxes, with real data. */
+.word-ingestion{
+    --bg:#f4f5f7; --card:#fff; --ink:#1c2430; --muted:#667085; --line:#dde2e8;
+    --accent:#2563eb; --accent-soft:#e8effe; --ok:#137547; --ok-soft:#e3f4ec;
+    --warn:#9a6a00; --warn-soft:#fdf0d5; --bad:#b42318; --bad-soft:#fdeceb;
+    --radius:12px;
+    max-width:1280px; margin:0 auto; padding:4px 4px 40px;
+  }
+.word-ingestion,.word-ingestion *{box-sizing:border-box}
+.word-ingestion .wi-head{margin-bottom:18px}
+.word-ingestion .wi-head h1{margin:4px 0 2px;font-size:22px}
+.word-ingestion .wi-head p{margin:0;color:var(--muted);font-size:13px}
+.word-ingestion .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:18px}
+.word-ingestion .card h2{margin:0 0 4px;font-size:15px}
+.word-ingestion .card .sub{color:var(--muted);font-size:12.5px;margin:0 0 12px;line-height:1.55}
+.word-ingestion .muted{color:var(--muted)} .word-ingestion .small{font-size:12.5px}
+.word-ingestion .note{font-size:12px;color:var(--muted);margin-top:12px;line-height:1.5}
+.word-ingestion .btn{border:0;border-radius:8px;padding:10px 16px;font-size:14px;cursor:pointer;background:var(--accent);color:#fff;font-weight:600}
+.word-ingestion .btn:disabled{opacity:.45;cursor:not-allowed}
+.word-ingestion .btn.secondary{background:#fff;color:var(--ink);border:1px solid var(--line)}
+.word-ingestion .btn.ghost{background:transparent;color:var(--accent)}
+.word-ingestion .btn.danger{background:var(--bad)}
+.word-ingestion .actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center}
+.word-ingestion .pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;white-space:nowrap}
+.word-ingestion .pill.ok{background:var(--ok-soft);color:var(--ok)} .word-ingestion .pill.warn{background:var(--warn-soft);color:var(--warn)}
+.word-ingestion .pill.bad{background:var(--bad-soft);color:var(--bad)} .word-ingestion .pill.info{background:var(--accent-soft);color:var(--accent)}
+.word-ingestion .pill.grey{background:#eef1f4;color:var(--muted)}
+.word-ingestion .chips{display:flex;flex-wrap:wrap;gap:6px}
+.word-ingestion .chips button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;font-size:13px;cursor:pointer;color:var(--ink)}
+.word-ingestion .chips button.is-active{background:var(--ink);color:#fff;border-color:var(--ink)}
+.word-ingestion .flow-step{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0;background:#fbfcfe}
+.word-ingestion .flow-step .n{width:26px;height:26px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:center;flex:none}
+.word-ingestion .flow-step.done .n{background:var(--ok-soft);color:var(--ok)}
+.word-ingestion .flow-step.locked{opacity:.55}
+.word-ingestion .flow-main{flex:1}
+.word-ingestion .flow-main .d{display:block;color:var(--muted);font-size:12.5px;margin-top:3px;line-height:1.5}
+.word-ingestion .flow-main strong{font-size:14.5px}
+.word-ingestion .flow-step .btns{display:flex;gap:6px;flex:none}
+.word-ingestion .stat-row{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
+.word-ingestion .stat{border:1px solid var(--line);border-radius:8px;padding:10px 14px;text-align:center;min-width:110px;background:#fbfcfe}
+.word-ingestion .stat b{display:block;font-size:18px}
+.word-ingestion .stat span{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.word-ingestion .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 4px}
+.word-ingestion .toolbar input[type="search"]{flex:1;min-width:180px;border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:14px;background:#f8fafc;color:var(--ink)}
+.word-ingestion .toolbar input:focus{outline:2px solid var(--accent-soft);border-color:var(--accent)}
+.word-ingestion .wi-tablewrap{overflow-x:auto;margin-top:10px;border:1px solid var(--line);border-radius:10px}
+.word-ingestion table.wi-table{width:100%;border-collapse:collapse;font-size:13.5px;margin:0;background:#fff}
+.word-ingestion .wi-table th,.word-ingestion .wi-table td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.word-ingestion .wi-table tbody tr:last-child td{border-bottom:0}
+.word-ingestion .wi-table th{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);background:#fbfcfe}
+.word-ingestion .wi-table td.num,.word-ingestion .wi-table th.num{text-align:center}
+.word-ingestion .progbar{height:8px;background:#edf0f4;border-radius:999px;overflow:hidden;min-width:110px}
+.word-ingestion .progbar i{display:block;height:100%;width:0;background:var(--ok);transition:width .3s ease}
+.word-ingestion .progbar i.partial{background:var(--accent)}
+.word-ingestion .empty{border:1.5px dashed var(--line);border-radius:var(--radius);padding:30px 20px;text-align:center;color:var(--muted);background:#fff}
+.word-ingestion .stage-note{font-size:12.5px;color:var(--muted);margin-top:10px;min-height:16px}
+.word-ingestion code{background:#eef1f4;border-radius:4px;padding:1px 6px;font-size:12.5px}
+.word-ingestion .wi-help{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1.5px solid var(--muted);color:var(--muted);font-size:11px;font-weight:700;cursor:help;vertical-align:middle;margin-left:5px;line-height:1;background:#fff}
+.word-ingestion .wi-help:hover,.word-ingestion .wi-help:focus{border-color:var(--accent);color:var(--accent);outline:none}
+.word-ingestion [data-tip]{position:relative}
+.word-ingestion [data-tip]::after{content:attr(data-tip);position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);width:max-content;max-width:320px;background:#131a26;color:#fff;padding:8px 11px;border-radius:8px;font-size:12px;font-weight:400;line-height:1.5;white-space:normal;text-align:left;opacity:0;pointer-events:none;transition:opacity .15s ease;z-index:30;box-shadow:0 6px 18px rgba(19,26,38,.25)}
+.word-ingestion [data-tip]:hover::after,.word-ingestion [data-tip]:focus-visible::after,.word-ingestion [data-tip].show::after{opacity:1}

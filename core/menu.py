@@ -8,6 +8,7 @@ menu_sections = [
     {"label": "Lesson Rule Mapping", "url": "/admin-panel/lesson-rule-mapping", "logo": "fa-diagram-project"},
     {"label": "Exercise Templates", "url": "/admin-panel/exercise-templates", "logo": "fa-wand-magic-sparkles"},
     {"label": "Relationship Explorer", "url": "/admin-panel/exercise-relationships", "logo": "fa-diagram-project"},
+    {"label": "Word Ingestion", "url": "/admin-panel/word-ingestion", "logo": "fa-spell-check"},
     # {"label": "Words", "url": "/admin-panel/words"},
     # {"label": "Exercises", "url": "/admin-panel/exercises"},
 ]
