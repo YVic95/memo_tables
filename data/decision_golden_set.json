@@ -7,8 +7,8 @@
    "skip": "<0.5"
   },
   "counts": {
-   "classification/accept": 112,
-   "classification/review": 21,
+   "classification/accept": 117,
+   "classification/review": 16,
    "suitability/accept": 179,
    "suitability/review": 19,
    "suitability/skip": 25
@@ -2445,11 +2445,11 @@
     "conjunction"
    ],
    "expected_category": "particle",
-   "expected_band": "review",
+   "expected_band": "accept",
    "acceptable_categories": [
     "particle"
    ],
-   "label_reason": "category slug decided in plan §12 Q4 but not yet seeded in word_categories — uncertainty is correct until the seed migration lands",
+   "label_reason": "unambiguous category membership",
    "properties": {
     "paradigm": "particle",
     "translation_present": false,
@@ -2467,11 +2467,11 @@
     "noun"
    ],
    "expected_category": "proper_noun",
-   "expected_band": "review",
+   "expected_band": "accept",
    "acceptable_categories": [
     "proper_noun"
    ],
-   "label_reason": "category slug decided in plan §12 Q4 but not yet seeded in word_categories — uncertainty is correct until the seed migration lands",
+   "label_reason": "unambiguous category membership",
    "properties": {
     "paradigm": "proper_name",
     "translation_present": true,
@@ -2489,11 +2489,11 @@
     "noun"
    ],
    "expected_category": "proper_noun",
-   "expected_band": "review",
+   "expected_band": "accept",
    "acceptable_categories": [
     "proper_noun"
    ],
-   "label_reason": "category slug decided in plan §12 Q4 but not yet seeded in word_categories — uncertainty is correct until the seed migration lands",
+   "label_reason": "unambiguous category membership",
    "properties": {
     "paradigm": "proper_name",
     "translation_present": true,
@@ -2512,11 +2512,11 @@
     "article"
    ],
    "expected_category": "composite",
-   "expected_band": "review",
+   "expected_band": "accept",
    "acceptable_categories": [
     "composite"
    ],
-   "label_reason": "category slug decided in plan §12 Q4 but not yet seeded in word_categories — uncertainty is correct until the seed migration lands",
+   "label_reason": "unambiguous category membership",
    "properties": {
     "paradigm": "contraction",
     "translation_present": true,
@@ -2535,11 +2535,11 @@
     "article"
    ],
    "expected_category": "composite",
-   "expected_band": "review",
+   "expected_band": "accept",
    "acceptable_categories": [
     "composite"
    ],
-   "label_reason": "category slug decided in plan §12 Q4 but not yet seeded in word_categories — uncertainty is correct until the seed migration lands",
+   "label_reason": "unambiguous category membership",
    "properties": {
     "paradigm": "contraction",
     "translation_present": true,

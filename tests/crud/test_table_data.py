@@ -114,6 +114,30 @@ class TestCommitFalseBehavior:
 
 
 class TestGetOrCreateBaseWord:
+    def test_sense_hint_distinguishes_senses_of_same_word(self, db_session, language_es, word_category):
+        bench = get_or_create_base_word(
+            db_session, "banco", language_es.id, word_category.id, sense_hint="bench to sit on"
+        )
+        bank = get_or_create_base_word(
+            db_session, "banco", language_es.id, word_category.id, sense_hint="financial institution"
+        )
+        general = get_or_create_base_word(db_session, "banco", language_es.id, word_category.id)
+
+        assert len({bench.id, bank.id, general.id}) == 3
+        assert bench.sense_hint == "bench to sit on"
+        assert general.sense_hint == ""
+
+    def test_sense_hint_is_normalized_trim_and_casefold(self, db_session, language_es, word_category):
+        first = get_or_create_base_word(
+            db_session, "banco", language_es.id, word_category.id, sense_hint="  Bench To Sit On "
+        )
+        second = get_or_create_base_word(
+            db_session, "banco", language_es.id, word_category.id, sense_hint="bench to sit on"
+        )
+
+        assert first.id == second.id
+        assert _row_count(db_session, BaseWord) == 1
+
     def test_creates_new_base_word(self, db_session, language_es, word_category):
         word = get_or_create_base_word(db_session, "gato", language_es.id, word_category.id)
 
@@ -915,9 +939,10 @@ class TestCountSavedData:
 
         gato = get_or_create_base_word(db_session, "gato", language_es.id, word_category.id)
         assignment = create_word_rule_assignment(db_session, gato.id, grammar_rule.id)
-        row = create_grammar_rule_row(db_session, grammar_rule.id, "Singular", None, 1, 0)
-        create_word_form(db_session, assignment.id, row.id, "gato")
-        create_word_form(db_session, assignment.id, row.id, "gata")
+        singular = create_grammar_rule_row(db_session, grammar_rule.id, "Singular", None, 1, 0)
+        plural = create_grammar_rule_row(db_session, grammar_rule.id, "Plural", None, 1, 1)
+        create_word_form(db_session, assignment.id, singular.id, "gato")
+        create_word_form(db_session, assignment.id, plural.id, "gatos")
 
         counts = count_saved_data(db_session, grammar_rule.id)
 
@@ -961,7 +986,9 @@ class TestCountSavedData:
     ):
         word = get_or_create_base_word(db_session, "gato", language_es.id, word_category.id)
         create_word_rule_assignment(db_session, word.id, grammar_rule.id)
-        create_word_rule_assignment(db_session, word.id, grammar_rule.id)
+        # A second assignment for the same word+rule is the same row
+        # (uq_word_rule_assignments_word_rule), so the word counts once.
+        get_or_create_word_rule_assignment(db_session, word.id, grammar_rule.id)
 
         counts = count_saved_data(db_session, grammar_rule.id)
 

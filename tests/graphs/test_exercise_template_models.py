@@ -386,6 +386,12 @@ def test_word_types_validate_supported_categories_and_uniqueness():
     })
     assert blueprint.word_types == ["noun", "verb"]
 
+    light_category_blueprint = ExerciseBlueprint.model_validate({
+        **blueprint.model_dump(mode="json"),
+        "word_types": ["composite", "proper_noun", "particle"],
+    })
+    assert light_category_blueprint.word_types == ["composite", "proper_noun", "particle"]
+
     with pytest.raises(ValidationError):
         ExerciseBlueprint.model_validate({**blueprint.model_dump(mode="json"), "word_types": ["not-a-category"]})
     with pytest.raises(ValidationError, match="unique"):

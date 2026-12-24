@@ -45,8 +45,10 @@ CANDIDATES = {
     "proper_noun": ["proper_noun", "noun"],
     "composite": ["composite", "preposition", "article"],
 }
-# Categories decided in the plan (§12 Q4) but not yet seeded in the DB.
-PENDING_CATEGORIES = {"composite", "proper_noun", "particle"}
+# composite/proper_noun/particle were pending DB seeds when this set was
+# created; they landed in migration e5a1c9d374b2, so no case is review-band
+# merely for a missing category anymore.
+PENDING_CATEGORIES = set()
 
 # (word, category, paradigm, translation_present, gloss)
 WORDS = [
