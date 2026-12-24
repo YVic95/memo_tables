@@ -17,8 +17,9 @@ ExerciseKind = Literal[
 SUPPORTED_EXERCISE_KINDS = get_args(ExerciseKind)
 Priority = Literal["low", "medium", "high"]
 WordType = Literal[
-    "adjective", "adverb", "article", "conjunction", "determiner",
-    "interjection", "noun", "numeral", "preposition", "pronoun", "verb",
+    "adjective", "adverb", "article", "composite", "conjunction", "determiner",
+    "interjection", "noun", "numeral", "particle", "preposition", "proper_noun",
+    "pronoun", "verb",
 ]
 SUPPORTED_WORD_TYPES = get_args(WordType)
 WORD_TYPES_DESCRIPTION = (

@@ -27,13 +27,16 @@ def get_or_create_base_word(
     language_id: uuid.UUID,
     word_category_id: uuid.UUID,
     commit: bool = True,
+    sense_hint: str = "",
 ) -> BaseWord:
+    normalized_hint = sense_hint.strip().casefold()
     existing = (
         db.query(BaseWord)
         .filter(
             BaseWord.text == text,
             BaseWord.language_id == language_id,
             BaseWord.word_category_id == word_category_id,
+            BaseWord.sense_hint == normalized_hint,
         )
         .first()
     )
@@ -44,6 +47,7 @@ def get_or_create_base_word(
         text=text,
         language_id=language_id,
         word_category_id=word_category_id,
+        sense_hint=normalized_hint,
     )
     db.add(word)
     _commit_or_flush(db, commit)

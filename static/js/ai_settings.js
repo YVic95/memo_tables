@@ -49,53 +49,83 @@
                 : `No API key found for ${provider.options[provider.selectedIndex].text}. Add it to the server .env.`,
                 !settings.keyConfigured);
 
-            const decisionModel = root.querySelector("#decision-model");
+            const decisionModelsBox = root.querySelector("#decision-models");
+            const decisionSelectedCount = root.querySelector("#decision-selected-count");
             const decisionStatus = root.querySelector("#decision-model-status");
             const decisionSetStatus = (message, isError = false) => {
+                if (!decisionStatus) return;
                 decisionStatus.textContent = message;
                 decisionStatus.classList.toggle("error-message", isError);
             };
-            const loadDecisionModels = async (selected = "") => {
-                decisionModel.disabled = true;
-                decisionModel.replaceChildren(new Option("Loading decision models…", ""));
+            // Priority order = order in which models are checked.
+            let decisionOrder = [];
+            const checkedDecisionModels = () =>
+                [...decisionModelsBox.querySelectorAll("input[type=checkbox]:checked")].map((cb) => cb.value);
+            const syncDecisionOrder = () => {
+                if (!decisionModelsBox) return;
+                const checked = new Set(checkedDecisionModels());
+                decisionOrder = decisionOrder.filter((id) => checked.has(id));
+                checked.forEach((id) => { if (!decisionOrder.includes(id)) decisionOrder.push(id); });
+                if (decisionSelectedCount) decisionSelectedCount.textContent = decisionOrder.length
+                    ? `${decisionOrder.length} selected — priority order: ${decisionOrder.join(" → ")}`
+                    : "No decision models selected.";
+            };
+            const loadDecisionModels = async (selected = []) => {
+                if (!decisionModelsBox) return 0;
                 try {
+                decisionModelsBox.replaceChildren();
+                decisionOrder = [...selected];
+                const optionRow = (id) => {
+                    const label = document.createElement("label");
+                    label.className = "decision-model-option";
+                    const checkbox = document.createElement("input");
+                    checkbox.type = "checkbox";
+                    checkbox.value = id;
+                    checkbox.checked = selected.includes(id);
+                    const name = document.createElement("span");
+                    name.textContent = id;
+                    label.append(checkbox, name);
+                    return label;
+                };
                     const result = await api("/api/admin/ai-settings/decision-models");
-                    decisionModel.replaceChildren(new Option("Select a decision model", ""));
-                    decisionModel.append(...result.models.map((id) => new Option(id, id)));
-                    const selectedAvailable = result.models.includes(selected);
-                    decisionModel.value = selectedAvailable ? selected : "";
-                    decisionModel.disabled = result.models.length === 0;
+                    const extras = selected.filter((id) => !result.models.includes(id));
+                    decisionModelsBox.append(...result.models.map(optionRow), ...extras.map(optionRow));
+                    syncDecisionOrder();
                     if (!result.models.length) {
-                        decisionModel.replaceChildren(new Option("No decision models available", ""));
                         decisionSetStatus("OpenRouter returned no models for the Decisions API.", true);
-                    } else if (selected && !selectedAvailable) {
-                        decisionSetStatus("The saved model is not in the Decisions API catalog. Choose an available decision model.", true);
+                    } else if (extras.length) {
+                        decisionSetStatus(`Loaded ${result.models.length} decision models. Saved but not in the catalog: ${extras.join(", ")}.`, true);
                     } else {
                         decisionSetStatus(`Loaded ${result.models.length} OpenRouter decision models.`);
                     }
                     return result.models.length;
                 } catch (error) {
-                    decisionModel.replaceChildren(new Option("Could not load decision models", ""));
-                    decisionModel.disabled = true;
+                    decisionModelsBox.replaceChildren();
+                    const failure = document.createElement("p");
+                    failure.className = "ai-settings-help";
+                    failure.textContent = "Could not load decision models.";
+                    decisionModelsBox.append(failure);
                     decisionSetStatus(error.message, true);
                     return 0;
                 }
             };
+            decisionModelsBox?.addEventListener("change", syncDecisionOrder);
             decisionSetStatus("Loading OpenRouter decision models…");
-            await loadDecisionModels(settings.decisionModel);
+            await loadDecisionModels(settings.decisionModels || [settings.decisionModel]);
 
             root.querySelector("#decision-refresh-models").addEventListener("click", async () => {
-                const count = await loadDecisionModels(decisionModel.value);
+                const count = await loadDecisionModels(decisionOrder);
                 if (count) decisionSetStatus(`${count} OpenRouter decision models loaded.`);
             });
             root.querySelector("#decision-save-model").addEventListener("click", async () => {
                 try {
-                    if (!decisionModel.value) throw new Error("Choose an OpenRouter decision model.");
+                    syncDecisionOrder();
+                    if (!decisionOrder.length) throw new Error("Select at least one decision model.");
                     const saved = await api("/api/admin/ai-settings/decision-model", {
                         method: "PUT",
-                        body: JSON.stringify({ provider: "openrouter", model: decisionModel.value.trim() }),
+                        body: JSON.stringify({ provider: "openrouter", models: decisionOrder }),
                     });
-                    decisionSetStatus(`Saved OpenRouter decision model: ${saved.model}.`);
+                    decisionSetStatus(`Saved decision model chain: ${saved.models.join(" → ")}.`);
                 } catch (error) {
                     decisionSetStatus(error.message, true);
                 }
@@ -105,12 +135,13 @@
                 button.disabled = true;
                 decisionSetStatus("Testing decision model connection…");
                 try {
-                    if (!decisionModel.value) throw new Error("Choose an OpenRouter decision model.");
+                    syncDecisionOrder();
+                    if (!decisionOrder.length) throw new Error("Select at least one decision model.");
                     const result = await api("/api/admin/ai-settings/decision-model/test", {
                         method: "POST",
-                        body: JSON.stringify({ model: decisionModel.value }),
+                        body: JSON.stringify({ model: decisionOrder[0] }),
                     });
-                    decisionSetStatus(`Decision API succeeded: ${JSON.stringify(result.result.answers || result.result)}`);
+                    decisionSetStatus(`Decision API succeeded via ${decisionOrder[0]}: ${JSON.stringify(result.result.answers || result.result)}`);
                 } catch (error) {
                     decisionSetStatus(error.message, true);
                 } finally {

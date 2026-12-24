@@ -23,15 +23,16 @@
 <section class="ai-settings-card" data-testid="decision-model-settings-card">
     <h2>Decision Model</h2>
     <p>Choose the OpenRouter model used for future word-to-rule and exercise suitability decisions. This is separate from the model used by the language-learning agents.</p>
-    <div id="decision-model-status" role="status" aria-live="polite">Loading decision model…</div>
-    <label for="decision-model">OpenRouter decision model</label>
+    <div id="decision-model-status" role="status" aria-live="polite">Loading decision models…</div>
+    <label>OpenRouter decision models — fallback chain</label>
+    <div id="decision-models" class="decision-model-list" aria-label="Decision models">
+        <p class="ai-settings-help">Loading decision models…</p>
+    </div>
     <div class="ai-model-row">
-        <select id="decision-model" name="decisionModel" aria-label="Decision model" disabled>
-            <option value="">Loading decision models…</option>
-        </select>
+        <span id="decision-selected-count" role="status"></span>
         <button id="decision-refresh-models" type="button">Refresh models</button>
     </div>
-    <p class="ai-settings-help">Only models available through OpenRouter’s Decisions API are listed. The API key remains on the server.</p>
+    <p class="ai-settings-help">Select one or more models. The order you check them is the priority order: calls go to the first healthy model and move to the next immediately on a rate limit or error, instead of waiting. Only models available through OpenRouter’s Decisions API are listed. The API key remains on the server.</p>
     <div class="ai-settings-actions">
         <button id="decision-save-model" type="button">Save decision model</button>
         <button id="decision-test-model" type="button">Test decision model</button>
