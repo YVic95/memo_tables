@@ -88,3 +88,5 @@
 .word-ingestion .wi-lesson h4{margin:8px 0 4px;font-size:13px}
 .word-ingestion .wi-confirm{border:1.5px dashed var(--accent);border-radius:10px;padding:14px;margin-top:14px;background:var(--accent-soft)}
 .word-ingestion .wi-confirm h3{margin:0 0 6px;font-size:14px}
+.word-ingestion #wiTab-open_class_words .actions{margin-bottom:14px}
+.word-ingestion #wiTab-open_class_words #wiWordStages{margin-top:4px}
