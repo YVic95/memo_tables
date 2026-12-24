@@ -96,6 +96,14 @@ def adjective_avoid_phrases(entry_table: TableData) -> dict[str, str]:
 # is fixed data decided once by the admin — never asked of the decision
 # model per word (§4.4). A future word_categories.pipeline_mode column can
 # replace this dict if admin editing is wanted (Phase 5, optional).
+#
+# proper_noun is NEITHER: names are an open, unbounded set (new people,
+# places, brands forever), so they can never form a closable inventory —
+# and they have no paradigm, translation, or exercises to generate, so the
+# full pipeline fits no better. They are stub-only: a BaseWord row is
+# created on demand when a sentence segment or manual entry needs one
+# (plan §7), with no inventory, suitability, or generation. (Reclassified
+# from light, A.13 follow-up — the old "light" filing was wrong.)
 FULL_CLASS_SLUGS = frozenset({"noun", "verb", "adjective", "adverb"})
 LIGHT_CLASS_SLUGS = frozenset(
     {
@@ -107,13 +115,14 @@ LIGHT_CLASS_SLUGS = frozenset(
         "interjection",
         "numeral",
         "composite",
-        "proper_noun",
         "particle",
     }
 )
+STUB_CLASS_SLUGS = frozenset({"proper_noun"})
 PIPELINE_MODES: dict[str, str] = {
     **{slug: "full" for slug in sorted(FULL_CLASS_SLUGS)},
     **{slug: "light" for slug in sorted(LIGHT_CLASS_SLUGS)},
+    **{slug: "stub" for slug in sorted(STUB_CLASS_SLUGS)},
 }
 
 
@@ -131,6 +140,10 @@ def is_light_class_slug(slug: str) -> bool:
 
 def is_full_class_slug(slug: str) -> bool:
     return slug in FULL_CLASS_SLUGS
+
+
+def is_stub_class_slug(slug: str) -> bool:
+    return slug in STUB_CLASS_SLUGS
 
 
 CATEGORY_CONFIG: dict[str, CategoryConfig] = {

@@ -65,6 +65,8 @@ class TestPipelineModes:
         assert pipeline_mode_for_slug("article") == "light"
         assert pipeline_mode_for_slug("composite") == "light"
         assert pipeline_mode_for_slug("particle") == "light"
+        # Open set of names: stub-only, never light inventory or full pipeline.
+        assert pipeline_mode_for_slug("proper_noun") == "stub"
 
     def test_unknown_slug_rejected(self):
         with pytest.raises(ValueError):

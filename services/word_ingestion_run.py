@@ -148,6 +148,21 @@ def run_word_ingestion_events(
             }
             return
 
+        if mode == "stub":
+            yield "done", {
+                "route": "stub",
+                "mode": mode,
+                "category_slug": slug,
+                "lookup": lookup_data,
+                "classification": classification,
+                "message": (
+                    "Proper-noun (stub-class) word — names form an open set: "
+                    "no inventory, suitability, or generation. A BaseWord row "
+                    "is created on demand when a sentence/manual entry needs it."
+                ),
+            }
+            return
+
         if mode == "light":
             yield "done", {
                 "route": "light",
