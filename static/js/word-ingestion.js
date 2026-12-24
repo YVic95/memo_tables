@@ -619,6 +619,9 @@
         <div class="stat"><b>${counts.skip || 0}</b><span>skip</span></div>
         <div class="stat"><b>${s.rules_considered || 0}</b><span>rules</span></div>
       </div>`;
+    if (s._partial) {
+      html += `<p class="small muted" role="status">⟳ Resolving rules one by one — ${s._partial.resolved}/${s._partial.total} candidates (batch ${s._partial.batch_index}/${s._partial.batch_total}) · latest: <b>${esc(s._partial.rule_name || "")}</b></p>`;
+    }
     const byLesson = {};
     (s.candidates || []).forEach((cand) => {
       const key = `${cand.lesson_order}. ${cand.lesson}`;
@@ -684,6 +687,19 @@
       const decoder = new TextDecoder();
       let buffer = "";
       const stages = { lookup: "", classification: "", suitability: "" };
+      const suitPartialCandidates = [];
+      const paintSuitabilityPartial = (b) => {
+        suitPartialCandidates.push(...(b.candidates || []));
+        const counts = { accept: 0, review: 0, skip: 0 };
+        suitPartialCandidates.forEach((c) => { if (counts[c.band] !== undefined) counts[c.band] += 1; });
+        stages.suitability = renderSuitabilityStage({
+          candidates: suitPartialCandidates,
+          counts,
+          rules_considered: "",
+          _partial: b,
+        });
+        paint();
+      };
       const paint = () => {
         $("#wiWordStages").innerHTML = stages.lookup + stages.classification + stages.suitability || `<div class="wi-stage"><h3>Running…</h3></div>`;
       };
@@ -703,6 +719,11 @@
           if (!data) continue;
           if (event === "stage_complete" && data.lookup) { stages.lookup = renderLookupStage(data.lookup); paint(); }
           if (event === "stage_complete" && data.classification) { stages.classification = renderClassifyStage(data.classification); paint(); }
+          if (event === "stage_start" && data.stage === "suitability" && !stages.suitability) {
+            stages.suitability = `<div class="wi-stage"><h3>3 · Suitability report</h3><p class="small muted" role="status">⟳ Resolving rules one by one…</p></div>`;
+            paint();
+          }
+          if (event === "suitability_batch" && data.batch) { paintSuitabilityPartial(data.batch); }
           if (event === "stage_complete" && data.suitability) { stages.suitability = renderSuitabilityStage(data.suitability); paint(); }
           if (event === "error") throw new Error(data.message || "Pipeline failed");
           if (event === "done") { wordLastDone = data; wordMsg(data.message || "Done."); }

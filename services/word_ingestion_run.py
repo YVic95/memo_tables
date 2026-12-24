@@ -24,7 +24,7 @@ from services.word_lookup import (
     MULTI_WORD,
     resolve_typed_word,
 )
-from services.word_suitability import build_suitability_report
+from services.word_suitability import iter_suitability_batches
 
 
 def _category_slug(db: Session, category_id: uuid.UUID | None) -> str | None:
@@ -183,7 +183,8 @@ def run_word_ingestion_events(
             properties["gloss"] = request["gloss"]
         if request.get("translation_present") is not None:
             properties["has_translation"] = bool(request["translation_present"])
-        suitability = build_suitability_report(
+        suitability = None
+        for batch_event, batch_payload in iter_suitability_batches(
             db,
             lemma_text,
             word_category_slug=slug,
@@ -192,7 +193,16 @@ def run_word_ingestion_events(
             base_word=lookup.base_word,
             decider=decider,
             log_decisions=log_decisions,
-        )
+        ):
+            if batch_event == "batch":
+                # Per-rule chunk resolved — stream it so the UI renders
+                # rules appearing one by one instead of a silent wait.
+                yield "suitability_batch", {
+                    "stage": stage,
+                    "batch": batch_payload,
+                }
+            else:
+                suitability = batch_payload
         yield "stage_complete", {"stage": stage, "suitability": suitability}
         yield "done", {
             "route": "full",

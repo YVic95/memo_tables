@@ -231,3 +231,65 @@ class TestSuitabilityReport:
         )
         assert report["candidates"][0]["band"] == "review"
         assert report["candidates"][0]["probability"] is None
+
+
+class TestBatchedSuitability:
+    def test_chunks_per_rule_with_progress_and_pattern_criterion(
+        self, db_session, language_es, word_category, grammar_rule, lesson, noun_template
+    ):
+        from services.word_suitability import build_suitability_report
+
+        _link_step(db_session, grammar_rule, lesson, number=1, category_id=word_category.id)
+        _link_step(db_session, grammar_rule, lesson, number=2, category_id=word_category.id)
+
+        calls = []
+        base = fake_decider({"cand_000": 0.95, "cand_001": 0.6})
+
+        def recording(state, questions):
+            calls.append((state, questions))
+            return base(state, questions)
+
+        progress = []
+        report = build_suitability_report(
+            db_session,
+            "mesa",
+            word_category_slug="noun",
+            language_id=language_es.id,
+            decider=recording,
+            log_decisions=False,
+            batch_size=1,
+            progress_cb=progress.append,
+        )
+        # batch_size=1 splits the rule's 2 candidates into 2 decider calls
+        assert [len(q) for _, q in calls] == [1, 1]
+        # progress payloads stream resolved-so-far counters
+        assert [(p["resolved"], p["total"], p["batch_total"]) for p in progress] == [(1, 2, 2), (2, 2, 2)]
+        assert progress[0]["rule_name"] == grammar_rule.name
+        # final report shape unchanged
+        assert report["counts"] == {"accept": 1, "review": 1, "skip": 0}
+        assert len(report["candidates"]) == 2
+        # pattern-match requirement rides along in every false criterion
+        for _, questions in calls:
+            (question,) = questions.values()
+            assert "does not exhibit the specific pattern" in question["criteria"]["false"]
+
+    def test_iter_batches_yields_batch_then_done(
+        self, db_session, language_es, word_category, grammar_rule, lesson, noun_template
+    ):
+        from services.word_suitability import iter_suitability_batches
+
+        _link_step(db_session, grammar_rule, lesson, number=1, category_id=word_category.id)
+        events = list(
+            iter_suitability_batches(
+                db_session,
+                "mesa",
+                word_category_slug="noun",
+                language_id=language_es.id,
+                decider=fake_decider({"cand_000": 0.95}),
+                log_decisions=False,
+            )
+        )
+        assert [name for name, _ in events] == ["batch", "done"]
+        done = events[-1][1]
+        assert done["counts"] == {"accept": 1, "review": 0, "skip": 0}
+        assert done["batch_total"] == 1

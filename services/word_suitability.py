@@ -27,6 +27,23 @@ from services.word_lookup import assess_word_state
 ACCEPT_AT = 0.9
 REVIEW_AT = 0.5
 STEP_EXCERPT_STATE_CHARS = 1500
+# Candidates are judged per grammar rule in chunks of at most this many
+# questions per decider call. One giant batch (~250 questions) measurably
+# degrades decider discrimination (live: hablar x o->ue sentenceTransformation
+# scored 0.95 accept in the full batch vs 0.68 in a per-word batch; pattern
+# experiment 2026-12-24), and small batches let the UI stream resolved
+# rules one by one instead of waiting in silence.
+DEFAULT_BATCH_SIZE = 20
+
+# Pattern-match requirement appended to every kind's false criterion
+# (experiment-validated: demotes wrong-pattern accepts, e.g. a regular
+# verb against a stem-changing blueprint, from accept to review/skip).
+PATTERN_FALSE_ADDENDUM = (
+    " The word does not exhibit the specific pattern this rule/blueprint "
+    "teaches (see the rule name, blueprint rationale and example words): "
+    "it belongs to a different conjugation/gender/formation class than "
+    "the blueprint's examples."
+)
 
 # Kind-specific false criteria (plan §8 suitability prerequisites).
 KIND_FALSE_CRITERIA = {
@@ -120,7 +137,7 @@ def _linked_steps(db: Session, rule_id: uuid.UUID) -> list[dict]:
     return steps
 
 
-def build_suitability_report(
+def _collect_inputs(
     db: Session,
     word_text: str,
     *,
@@ -129,20 +146,12 @@ def build_suitability_report(
     properties: dict | None = None,
     base_word: BaseWord | None = None,
     candidate_slugs: set[str] | None = None,
-    decider=None,
-    log_decisions: bool = True,
 ) -> dict:
-    """Judge every (blueprint x linked step) candidate for a word.
+    """Category/properties/rules/candidates for a suitability report.
 
-    `properties` describes known word facts for the decider state (e.g.
-    {"defective": True, "irregular": True, "translation_present": False});
-    when `base_word` is given, translation/assignment/form facts are derived
-    from the DB and caller properties override them. No generation, no
-    persistence of exercises — report only (Phase 2).
+    Split from the judging half so iter_suitability_batches() can stream
+    per-rule chunks while build_suitability_report() keeps its old shape.
     """
-    if decider is None:
-        from graphs.llm import decide_with_escalation as decider
-
     category = (
         db.query(WordCategory)
         .filter(WordCategory.slug == word_category_slug)
@@ -217,21 +226,39 @@ def build_suitability_report(
                     }
                 )
 
-    if not candidates:
-        return {
-            "word": word_text,
-            "category_slug": word_category_slug,
-            "properties": merged_properties,
-            "candidates": [],
-            "excluded_unclassified": excluded_unclassified,
-            "blocked_no_step": blocked_no_step,
-            "rules_considered": len(rules),
-            "rules_without_template": rules_without_template,
-            "counts": {"accept": 0, "review": 0, "skip": 0},
-            "escalation_trail": [],
-        }
+    return {
+        "category": category,
+        "merged_properties": merged_properties,
+        "rules": rules,
+        "candidates": candidates,
+        "excluded_unclassified": excluded_unclassified,
+        "blocked_no_step": blocked_no_step,
+        "rules_without_template": rules_without_template,
+    }
 
-    state = {
+
+def _candidate_chunks(candidates: list[dict], batch_size: int) -> list[list[dict]]:
+    """Group candidates by grammar rule (order preserved), chunked to <= batch_size."""
+    if batch_size is None or batch_size <= 0:
+        batch_size = DEFAULT_BATCH_SIZE
+    by_rule: dict[str, list[dict]] = {}
+    order: list[str] = []
+    for candidate in candidates:
+        rule_id = candidate["grammar_rule_id"]
+        if rule_id not in by_rule:
+            by_rule[rule_id] = []
+            order.append(rule_id)
+        by_rule[rule_id].append(candidate)
+    chunks = []
+    for rule_id in order:
+        group = by_rule[rule_id]
+        for start in range(0, len(group), batch_size):
+            chunks.append(group[start : start + batch_size])
+    return chunks
+
+
+def _state_for(word_text, word_category_slug, merged_properties, chunk):
+    return {
         "word": word_text,
         "category": word_category_slug,
         "properties": merged_properties,
@@ -250,11 +277,14 @@ def build_suitability_report(
                 "step_description": c["step"]["description"],
                 "step_excerpt": c["step"]["excerpt"],
             }
-            for c in candidates
+            for c in chunk
         ],
     }
+
+
+def _questions_for(word_text, word_category_slug, chunk):
     questions = {}
-    for candidate in candidates:
+    for candidate in chunk:
         kind = candidate["kind"]
         questions[candidate["key"]] = {
             "type": "noul",
@@ -269,18 +299,24 @@ def build_suitability_report(
             ),
             "criteria": {
                 "true": f"This {kind} exercise fits this word at this step.",
-                "false": KIND_FALSE_CRITERIA.get(kind, _DEFAULT_FALSE_CRITERIA),
+                "false": KIND_FALSE_CRITERIA.get(kind, _DEFAULT_FALSE_CRITERIA) + PATTERN_FALSE_ADDENDUM,
             },
         }
+    return questions
 
-    result = decider(state, questions)
+
+def _decide_chunk(db, word_text, word_category_slug, language_id, category, base_word,
+                  merged_properties, chunk, decider, log_decisions):
+    """One decider call for one chunk; returns (report_rows, escalation_trail)."""
+    state = _state_for(word_text, word_category_slug, merged_properties, chunk)
+    result = decider(state, _questions_for(word_text, word_category_slug, chunk))
     answers = result.get("answers") or {}
 
-    report_candidates = []
-    for candidate in candidates:
+    rows = []
+    for candidate in chunk:
         answer = answers.get(candidate["key"]) or {}
         probability = answer.get("probability")
-        report_candidates.append(
+        rows.append(
             {
                 "key": candidate["key"],
                 "grammar_rule_id": candidate["grammar_rule_id"],
@@ -304,7 +340,7 @@ def build_suitability_report(
         )
 
     if log_decisions:
-        for candidate, report_row in zip(candidates, report_candidates):
+        for candidate in chunk:
             log_decision_result(
                 db,
                 {"answers": {candidate["key"]: answers.get(candidate["key"]) or {}},
@@ -321,21 +357,118 @@ def build_suitability_report(
                 state=state,
                 commit=False,
             )
-        db.commit()
+        db.commit()  # per chunk: resolved rules stay logged if a later chunk fails
+
+    return rows, result.get("escalation_trail") or []
+
+
+def iter_suitability_batches(
+    db: Session,
+    word_text: str,
+    *,
+    word_category_slug: str,
+    language_id: uuid.UUID,
+    properties: dict | None = None,
+    base_word: BaseWord | None = None,
+    candidate_slugs: set[str] | None = None,
+    decider=None,
+    log_decisions: bool = True,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+):
+    """Yield ("batch", payload) per resolved chunk, then ("done", report).
+
+    Batch payloads carry the chunk's report rows plus progress counters so
+    SSE consumers can render rules appearing one by one.
+    """
+    if decider is None:
+        from graphs.llm import decide_with_escalation as decider
+
+    inputs = _collect_inputs(
+        db, word_text,
+        word_category_slug=word_category_slug,
+        language_id=language_id,
+        properties=properties,
+        base_word=base_word,
+        candidate_slugs=candidate_slugs,
+    )
+    category = inputs["category"]
+    merged_properties = inputs["merged_properties"]
+    candidates = inputs["candidates"]
+    chunks = _candidate_chunks(candidates, batch_size)
+
+    report_candidates: list[dict] = []
+    escalation_trail: list = []
+    for index, chunk in enumerate(chunks):
+        rows, trail = _decide_chunk(
+            db, word_text, word_category_slug, language_id, category, base_word,
+            merged_properties, chunk, decider, log_decisions,
+        )
+        escalation_trail.extend(trail if isinstance(trail, list) else [trail])
+        report_candidates.extend(rows)
+        yield "batch", {
+            "rule_name": chunk[0]["rule_name"] if chunk else None,
+            "grammar_rule_id": chunk[0]["grammar_rule_id"] if chunk else None,
+            "batch_index": index + 1,
+            "batch_total": len(chunks),
+            "resolved": len(report_candidates),
+            "total": len(candidates),
+            "candidates": rows,
+        }
 
     counts = {"accept": 0, "review": 0, "skip": 0}
     for row in report_candidates:
         counts[row["band"]] += 1
 
-    return {
+    yield "done", {
         "word": word_text,
         "category_slug": word_category_slug,
         "properties": merged_properties,
         "candidates": report_candidates,
-        "excluded_unclassified": excluded_unclassified,
-        "blocked_no_step": blocked_no_step,
-        "rules_considered": len(rules),
-        "rules_without_template": rules_without_template,
+        "excluded_unclassified": inputs["excluded_unclassified"],
+        "blocked_no_step": inputs["blocked_no_step"],
+        "rules_considered": len(inputs["rules"]),
+        "rules_without_template": inputs["rules_without_template"],
         "counts": counts,
-        "escalation_trail": result.get("escalation_trail"),
+        "escalation_trail": escalation_trail,
+        "batch_total": len(chunks),
     }
+
+
+def build_suitability_report(
+    db: Session,
+    word_text: str,
+    *,
+    word_category_slug: str,
+    language_id: uuid.UUID,
+    properties: dict | None = None,
+    base_word: BaseWord | None = None,
+    candidate_slugs: set[str] | None = None,
+    decider=None,
+    log_decisions: bool = True,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    progress_cb=None,
+) -> dict:
+    """Judge every (blueprint x linked step) candidate for a word.
+
+    Candidates are decided per grammar rule in chunks of at most
+    `batch_size` questions (see DEFAULT_BATCH_SIZE); `progress_cb`, when
+    given, is called with each batch payload as it resolves. No
+    generation, no persistence of exercises — report only (Phase 2).
+    """
+    report = None
+    for event_name, payload in iter_suitability_batches(
+        db, word_text,
+        word_category_slug=word_category_slug,
+        language_id=language_id,
+        properties=properties,
+        base_word=base_word,
+        candidate_slugs=candidate_slugs,
+        decider=decider,
+        log_decisions=log_decisions,
+        batch_size=batch_size,
+    ):
+        if event_name == "batch" and progress_cb is not None:
+            progress_cb(payload)
+        elif event_name == "done":
+            report = payload
+    return report

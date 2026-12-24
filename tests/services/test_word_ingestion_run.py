@@ -149,7 +149,12 @@ class TestRunEvents:
         assert done[1]["category_slug"] == "noun"
         assert done[1]["suitability"]["counts"] == {"accept": 1, "review": 0, "skip": 0}
         stage_names = [d.get("stage") for name, d in events if name != "done"]
-        assert stage_names == ["lookup", "lookup", "classify", "classify", "suitability", "suitability"]
+        # lookup x2, classify x2, suitability start, one streamed batch, suitability complete
+        assert stage_names == ["lookup", "lookup", "classify", "classify", "suitability", "suitability", "suitability"]
+        batches = [d["batch"] for name, d in events if name == "suitability_batch"]
+        assert len(batches) == 1
+        assert batches[0]["resolved"] == 1 and batches[0]["total"] == 1
+        assert batches[0]["candidates"][0]["band"] == "accept"
 
     def test_light_route_skips_decider(
         self, db_session, language_es, language_en, word_category
