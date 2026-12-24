@@ -42,6 +42,11 @@ from services.closed_class_inventories import (
 )
 from services.paradigm_table_ensure import ensure_paradigm_tables, gate_status
 from services.word_ingestion_run import run_word_ingestion_events
+from services.word_ingestion_confirm import confirm_word
+from crud.word_tasks import list_queue
+from graphs.category_table_config import pipeline_mode_for_slug
+from models.word_categories import WordCategory
+from models.word_tasks import WORD_TASK_OPEN_STATUSES
 
 router = APIRouter(tags=["word-ingestion"])
 Admin = Annotated[dict, Depends(require_admin)]
@@ -377,6 +382,76 @@ def sequence_reset(body: SequenceStepRequest, user: Admin, db: DB):
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return _sequence_payload(db, user)
+
+
+class WordConfirmRequest(BaseModel):
+    lemma_text: str = Field(min_length=1, max_length=200)
+    language_id: uuid.UUID
+    word_category_id: uuid.UUID
+    native_language_id: uuid.UUID | None = None
+    sense_hint: str = Field(default="", max_length=200)
+    translation: str | None = Field(default=None, max_length=500)
+    task_id: uuid.UUID | None = None
+
+
+@router.get("/api/admin/word-ingestion/categories")
+def word_categories(user: Admin, db: DB):
+    """Word-type dropdown for the single-word form, with pipeline mode."""
+    return {
+        "categories": [
+            {
+                "id": str(c.id),
+                "slug": c.slug,
+                "name": c.name,
+                "pipeline_mode": pipeline_mode_for_slug(c.slug),
+            }
+            for c in db.query(WordCategory).order_by(WordCategory.slug).all()
+        ]
+    }
+
+
+@router.get("/api/admin/word-ingestion/queue")
+def word_queue(user: Admin, db: DB, limit: int = 100):
+    """Unfinished-work picker rows (plan §6 Step 0B), most-referenced first."""
+    return {
+        "queue": [
+            {
+                "task_id": str(row["task"].id),
+                "base_word_id": str(row["base_word"].id),
+                "word_text": row["base_word"].text,
+                "sense_hint": row["base_word"].sense_hint or "",
+                "category_slug": row["category_slug"],
+                "status": row["task"].status,
+                "trigger": row["task"].trigger,
+                "reason": row["task"].reason,
+                "attempts": row["task"].attempts,
+                "reference_count": row["reference_count"],
+            }
+            for row in list_queue(
+                db, statuses=WORD_TASK_OPEN_STATUSES, limit=max(1, min(limit, 500))
+            )
+        ]
+    }
+
+
+@router.post("/api/admin/word-ingestion/confirm")
+def word_confirm(body: WordConfirmRequest, user: Admin, db: DB):
+    """Persist a reviewed word (UI-2 write half; see word_ingestion_confirm)."""
+    try:
+        return confirm_word(
+            db,
+            lemma_text=body.lemma_text,
+            language_id=body.language_id,
+            word_category_id=body.word_category_id,
+            native_language_id=body.native_language_id,
+            sense_hint=body.sense_hint,
+            translation=body.translation,
+            task_id=body.task_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 def _jsonable_steps(steps: list[dict]) -> list[dict]:

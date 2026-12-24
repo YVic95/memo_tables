@@ -120,6 +120,24 @@ class TestLookupWord:
         transition_task(db_session, task, "done")
         assert lookup_word(db_session, "mesa", language_id=language_es.id).outcome == EXISTS_COMPLETE
 
+    def test_accepted_translation_only_counts_complete(
+        self, db_session, language_es, language_en, word_category
+    ):
+        word = get_or_create_base_word(
+            db_session, "mesa", language_es.id, word_category.id
+        )
+        from crud.table_data import get_or_create_word_translation
+
+        get_or_create_word_translation(db_session, word.id, language_en.id, "table")
+        task = get_or_create_task(db_session, word.id, "inventory")
+        task.details = {"accepted_translation_only": True, "missing": ["covering_rule"]}
+        db_session.commit()
+        transition_task(db_session, task, "done", reason="accepted translation-only")
+        result = lookup_word(db_session, "mesa", language_id=language_es.id)
+        assert result.outcome == EXISTS_COMPLETE
+        assert result.state.accepted_translation_only
+        assert result.state.missing == []
+
     def test_homograph_across_categories_is_ambiguous(
         self, db_session, language_es, word_category, verb_category
     ):

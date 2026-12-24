@@ -537,6 +537,248 @@
     } catch (e) { invMsg(e.message); }
   }
 
+  /* ---------------- single-word form (UI-2) ---------------- */
+  let wordCategories = [];
+  let wordMode = "type";
+  let wordQueue = [];
+  let wordLastDone = null;
+
+  function wordMsg(msg) { const el = $("#wiWordMsg"); if (el) el.textContent = msg; }
+  function wordPair() {
+    const sel = $("#wiWordPairSelect");
+    const opt = sel && sel.options[sel.selectedIndex];
+    return opt ? JSON.parse(opt.dataset.pair) : null;
+  }
+  function pct(p) { return p === null || p === undefined ? "—" : `${Math.round(p * 100)}%`; }
+  function bandPill(band) {
+    const cls = band === "accept" ? "ok" : band === "review" ? "warn" : "grey";
+    return `<span class="pill ${cls}">${esc(band)}</span>`;
+  }
+
+  async function loadWordCategories() {
+    try {
+      const data = await api("/api/admin/word-ingestion/categories");
+      wordCategories = data.categories || [];
+      const opts = wordCategories.map((c) =>
+        `<option value="${esc(c.id)}" data-slug="${esc(c.slug)}">${esc(c.name)} (${esc(c.pipeline_mode)})</option>`).join("");
+      $("#wiWordCategory").innerHTML = `<option value="">detect</option>` + opts;
+      $("#wiConfirmCategory").innerHTML = opts;
+    } catch (e) { wordMsg(e.message); }
+  }
+
+  async function loadWordPairs() {
+    try {
+      const data = await api("/api/language-pairs");
+      const pairs = data.language_pairs || [];
+      $("#wiWordPairSelect").innerHTML = pairs.map((p) =>
+        `<option value="${esc(p.pair_id)}" data-pair='${esc(JSON.stringify({ target_language_id: p.target_language_id, native_language_id: p.native_language_id }))}'>${esc(p.target_name)} → ${esc(p.native_name)}</option>`
+      ).join("");
+    } catch (e) { wordMsg(e.message); }
+  }
+
+  async function loadQueue() {
+    const sel = $("#wiQueueSelect");
+    try {
+      const data = await api("/api/admin/word-ingestion/queue?limit=200");
+      wordQueue = data.queue || [];
+      sel.innerHTML = wordQueue.length ? wordQueue.map((q) =>
+        `<option value="${esc(q.task_id)}" data-word="${esc(q.word_text)}" data-sense="${esc(q.sense_hint || "")}" data-slug="${esc(q.category_slug || "")}">${esc(q.word_text)} · ${esc(q.category_slug)} · ${esc(q.status)} · refs ${q.reference_count}${q.reason ? " — " + esc(q.reason) : ""}</option>`
+      ).join("") : `<option value="">(queue empty)</option>`;
+    } catch (e) { wordMsg(e.message); }
+  }
+
+  function renderLookupStage(d) {
+    const state = d.state || {};
+    const missing = (state.missing || []).join(", ") || "none";
+    let html = `<div class="wi-stage"><h3>1 · Lookup — ${esc(d.outcome)}</h3>`;
+    if (d.base_word_text) html += `<p class="small">Existing word: <b>${esc(d.base_word_text)}</b> · missing: ${esc(missing)}${state.accepted_translation_only ? " · <span class='pill ok'>accepted translation-only</span>" : ""}</p>`;
+    if (d.lemma_resolution && d.lemma_resolution.lemma) html += `<p class="small">Lemma: <b>${esc(d.lemma_resolution.lemma)}</b> (from “${esc(d.typed_text)}”)</p>`;
+    if (d.accent_folded_candidates && d.accent_folded_candidates.length) html += `<p class="small muted">Did you mean: ${d.accent_folded_candidates.map(esc).join(", ")}</p>`;
+    if (d.candidates && d.candidates.length > 1) html += `<p class="small">Multiple rows match — pick the right word type in “Confirm &amp; save” below.</p>`;
+    return html + `</div>`;
+  }
+
+  function renderClassifyStage(c) {
+    if (!c) return "";
+    const top = (c.candidates || []).slice(0, 5);
+    const bars = top.map((x) =>
+      `<div class="confbar"><span style="min-width:110px">${esc(x.slug)}</span><span class="track"><i style="width:${Math.round((x.probability || 0) * 100)}%"></i></span><span>${pct(x.probability)}</span></div>`).join("");
+    const lang = c.language_check || {};
+    return `<div class="wi-stage"><h3>2 · Classification — ${esc(c.status)} <span class="pill ${c.status === "confident" ? "ok" : "warn"}">${esc(c.primary_slug || "—")}</span></h3>
+      ${bars}
+      <p class="small muted">Language check (target language?): ${pct(lang.probability)} · ${esc(lang.status || "—")}</p></div>`;
+  }
+
+  function renderSuitabilityStage(s) {
+    if (!s) return "";
+    const counts = s.counts || {};
+    let html = `<div class="wi-stage"><h3>3 · Suitability report</h3>
+      <div class="stat-row">
+        <div class="stat"><b>${counts.accept || 0}</b><span>accept</span></div>
+        <div class="stat"><b>${counts.review || 0}</b><span>review</span></div>
+        <div class="stat"><b>${counts.skip || 0}</b><span>skip</span></div>
+        <div class="stat"><b>${s.rules_considered || 0}</b><span>rules</span></div>
+      </div>`;
+    const byLesson = {};
+    (s.candidates || []).forEach((cand) => {
+      const key = `${cand.lesson_order}. ${cand.lesson}`;
+      (byLesson[key] = byLesson[key] || []).push(cand);
+    });
+    Object.keys(byLesson).sort().forEach((lesson) => {
+      html += `<div class="wi-lesson"><h4>${esc(lesson)}</h4><div class="wi-tablewrap"><table class="wi-table"><thead><tr><th>Kind</th><th>Rule</th><th>Step</th><th class="num">Fit</th><th>Decision</th></tr></thead><tbody>`;
+      byLesson[lesson].forEach((cand) => {
+        html += `<tr><td>${esc(cand.kind)}</td><td>${esc(cand.rule_name)}</td><td>${esc(cand.step_number)} · ${esc(cand.step_title || "")}</td><td class="num">${pct(cand.probability)}</td><td>${bandPill(cand.band)}</td></tr>`;
+      });
+      html += `</tbody></table></div></div>`;
+    });
+    if (s.blocked_no_step && s.blocked_no_step.length) html += `<p class="small muted">${s.blocked_no_step.length} blueprint(s) blocked — rule has no linked lesson step.</p>`;
+    if (s.excluded_unclassified && s.excluded_unclassified.length) html += `<p class="small muted">${s.excluded_unclassified.length} blueprint(s) excluded — word_types not yet classified.</p>`;
+    return html + `</div>`;
+  }
+
+  function selectedQueueItem() {
+    const sel = $("#wiQueueSelect");
+    const opt = sel.options[sel.selectedIndex];
+    if (!opt || !opt.value) return null;
+    return { task_id: opt.value, word_text: opt.dataset.word, sense_hint: opt.dataset.sense, slug: opt.dataset.slug };
+  }
+
+  async function runWord() {
+    const pair = wordPair();
+    if (!pair) { wordMsg("Pick a language pair first."); return; }
+    let payload;
+    if (wordMode === "pick") {
+      const q = selectedQueueItem();
+      if (!q) { wordMsg("Queue is empty — nothing to pick."); return; }
+      payload = { text: q.word_text, language_id: pair.target_language_id, native_language_id: pair.native_language_id, sense_hint: q.sense_hint || "" };
+    } else {
+      const text = $("#wiWordText").value.trim();
+      if (!text) { wordMsg("Type a word first."); return; }
+      payload = {
+        text,
+        language_id: pair.target_language_id,
+        native_language_id: pair.native_language_id,
+        word_category_id: $("#wiWordCategory").value || null,
+        sense_hint: $("#wiWordSense").value.trim(),
+        context_sentence: $("#wiWordContext").value.trim() || null,
+        gloss: $("#wiWordGloss").value.trim() || null,
+      };
+      const tr = $("#wiWordTranslation").value.trim();
+      if (tr) payload.translation_present = true;
+    }
+    const btn = $("#wiRunWordBtn");
+    btn.disabled = true;
+    wordLastDone = null;
+    $("#wiWordConfirm").hidden = true;
+    $("#wiWordStages").innerHTML = `<div class="wi-stage"><h3>Running… lookup</h3></div>`;
+    wordMsg("Running pipeline…");
+    try {
+      const response = await fetch("/api/admin/word-ingestion/run", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `Request failed (${response.status})`);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const stages = { lookup: "", classification: "", suitability: "" };
+      const paint = () => {
+        $("#wiWordStages").innerHTML = stages.lookup + stages.classification + stages.suitability || `<div class="wi-stage"><h3>Running…</h3></div>`;
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sep;
+        while ((sep = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          let event = "message"; let data = null;
+          block.split("\n").forEach((line) => {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            if (line.startsWith("data:")) { try { data = JSON.parse(line.slice(5).trim()); } catch (_) {} }
+          });
+          if (!data) continue;
+          if (event === "stage_complete" && data.lookup) { stages.lookup = renderLookupStage(data.lookup); paint(); }
+          if (event === "stage_complete" && data.classification) { stages.classification = renderClassifyStage(data.classification); paint(); }
+          if (event === "stage_complete" && data.suitability) { stages.suitability = renderSuitabilityStage(data.suitability); paint(); }
+          if (event === "error") throw new Error(data.message || "Pipeline failed");
+          if (event === "done") { wordLastDone = data; wordMsg(data.message || "Done."); }
+        }
+      }
+      if (wordLastDone) {
+        if (!stages.lookup && wordLastDone.lookup) stages.lookup = renderLookupStage(wordLastDone.lookup);
+        if (!stages.classification && wordLastDone.classification) stages.classification = renderClassifyStage(wordLastDone.classification);
+        if (!stages.suitability && wordLastDone.suitability) stages.suitability = renderSuitabilityStage(wordLastDone.suitability);
+        paint();
+        maybeShowConfirm(payload);
+      }
+    } catch (e) { wordMsg(e.message); }
+    btn.disabled = false;
+  }
+
+  function confirmLemmaText(done, payload) {
+    const lk = done.lookup || {};
+    return lk.base_word_text || (lk.lemma_resolution && lk.lemma_resolution.lemma) || payload.text;
+  }
+
+  function maybeShowConfirm(payload) {
+    const done = wordLastDone;
+    const confirmable = ["full", "light", "stub", "ambiguous"];
+    if (!confirmable.includes(done.route)) return;
+    const slug = done.category_slug
+      || (done.classification && done.classification.primary_slug)
+      || (wordMode === "pick" && selectedQueueItem() ? selectedQueueItem().slug : "");
+    const sel = $("#wiConfirmCategory");
+    const hit = [...sel.options].find((o) => o.dataset.slug === slug);
+    if (hit) sel.value = hit.value;
+    const modeNote = done.mode === "light" ? "Light word: saving also assigns the covering rule + forms (or queues a gap task)."
+      : done.mode === "stub" ? "Name (stub-class): saving only creates the word row."
+      : done.route === "ambiguous" ? "Ambiguous: pick the correct word type/sense, then save."
+      : "Full word: saving creates the word row; paradigm forms + exercises come in Phase 3, so it stays queued as partial.";
+    $("#wiConfirmDesc").textContent = `Report for “${confirmLemmaText(done, payload)}”. ${modeNote}`;
+    $("#wiConfirmTranslation").value = wordMode === "type" ? $("#wiWordTranslation").value : "";
+    $("#wiConfirmMsg").textContent = "";
+    $("#wiWordConfirm").hidden = false;
+  }
+
+  async function confirmWord() {
+    const done = wordLastDone;
+    const pair = wordPair();
+    const sel = $("#wiConfirmCategory");
+    if (!done || !sel.value) { $("#wiConfirmMsg").textContent = "No word type selected."; return; }
+    const q = wordMode === "pick" ? selectedQueueItem() : null;
+    const payloadBase = wordMode === "pick"
+      ? { text: q.word_text, sense_hint: q.sense_hint || "" }
+      : { text: $("#wiWordText").value.trim() };
+    const body = {
+      lemma_text: confirmLemmaText(done, payloadBase),
+      language_id: pair.target_language_id,
+      native_language_id: pair.native_language_id,
+      word_category_id: sel.value,
+      sense_hint: (done.lookup && done.lookup.sense_hint) || payloadBase.sense_hint || "",
+      translation: $("#wiConfirmTranslation").value.trim() || null,
+      task_id: q ? q.task_id : null,
+    };
+    const btn = $("#wiConfirmBtn");
+    btn.disabled = true;
+    $("#wiConfirmMsg").textContent = "Saving…";
+    try {
+      const data = await api("/api/admin/word-ingestion/confirm", { method: "POST", body: JSON.stringify(body) });
+      const bits = [`Saved “${data.word_text}” (${data.category_slug}, ${data.mode}).`];
+      if (data.translation) bits.push(`Translation: ${data.translation}.`);
+      if (data.grammar_rule_name) bits.push(`Covering rule: ${data.grammar_rule_name}.`);
+      if (data.missing && data.missing.length) bits.push(`Still missing: ${data.missing.join(", ")} (task ${data.task_status}).`);
+      else bits.push("Complete for its class ✓.");
+      $("#wiConfirmMsg").textContent = bits.join(" ");
+      $("#wiWordConfirm").hidden = true;
+      if (wordMode === "pick") loadQueue();
+    } catch (e) { $("#wiConfirmMsg").textContent = e.message; }
+    btn.disabled = false;
+  }
+
   function init() {
     const root = document.querySelector(".word-ingestion");
     if (!root || root.dataset.initialized) return;
@@ -587,9 +829,23 @@
     lightModal.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && lightModal.classList.contains("show")) closeLightModal();
     });
+    document.querySelectorAll("#wiWordModeChips button").forEach((chip) =>
+      chip.addEventListener("click", () => {
+        document.querySelectorAll("#wiWordModeChips button").forEach((c) => c.classList.remove("is-active"));
+        chip.classList.add("is-active");
+        wordMode = chip.dataset.mode;
+        $("#wiTypedBlock").hidden = wordMode !== "type";
+        $("#wiPickBlock").hidden = wordMode !== "pick";
+        if (wordMode === "pick") loadQueue();
+      }));
+    $("#wiRunWordBtn").addEventListener("click", runWord);
+    $("#wiConfirmBtn").addEventListener("click", confirmWord);
+    $("#wiQueueRefresh").addEventListener("click", loadQueue);
     loadSequence();
     loadTables();
     loadPairs();
+    loadWordCategories();
+    loadWordPairs();
   }
 
   document.addEventListener("DOMContentLoaded", init);

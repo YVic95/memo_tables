@@ -56,6 +56,9 @@ class WordStateAssessment:
     form_count: int
     open_task_statuses: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    # Admin accepted this word as translation-only (no covering rule is
+    # enforced for every word): assignment/forms stop counting as missing.
+    accepted_translation_only: bool = False
 
     @property
     def is_complete(self) -> bool:
@@ -74,6 +77,7 @@ class WordStateAssessment:
             "form_count": self.form_count,
             "open_task_statuses": list(self.open_task_statuses),
             "missing": list(self.missing),
+            "accepted_translation_only": self.accepted_translation_only,
             "is_complete": self.is_complete,
         }
 
@@ -170,15 +174,25 @@ def assess_word_state(db: Session, word: BaseWord) -> WordStateAssessment:
         .distinct()
         .all()
     ]
+    accepted_translation_only = has_translation and any(
+        isinstance(task_details, dict) and task_details.get("accepted_translation_only")
+        for (task_details,) in db.query(WordTask.details)
+        .filter(
+            WordTask.base_word_id == word.id,
+            WordTask.status == "done",
+        )
+        .all()
+    )
     missing: list[str] = []
     if not has_translation:
         missing.append("translation")
-    if assignment_count == 0:
-        missing.append("assignment")
-    elif form_count == 0:
-        # Light-class words need at least their covering form(s); open-class
-        # words need paradigm forms before they count complete (§11.7).
-        missing.append("forms")
+    if not accepted_translation_only:
+        if assignment_count == 0:
+            missing.append("assignment")
+        elif form_count == 0:
+            # Light-class words need at least their covering form(s); open-class
+            # words need paradigm forms before they count complete (§11.7).
+            missing.append("forms")
     return WordStateAssessment(
         base_word_id=word.id,
         category_slug=slug,
@@ -187,6 +201,7 @@ def assess_word_state(db: Session, word: BaseWord) -> WordStateAssessment:
         form_count=form_count,
         open_task_statuses=open_statuses,
         missing=missing,
+        accepted_translation_only=accepted_translation_only,
     )
 
 

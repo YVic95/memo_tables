@@ -302,3 +302,114 @@ def test_run_unknown_language_422(admin_client, db_session):
         json={"text": "mesa", "language_id": str(uuid.uuid4())},
     )
     assert response.status_code == 422
+
+
+def _native(db_session):
+    native = Language(code="en", name="English")
+    db_session.add(native)
+    db_session.commit()
+    db_session.refresh(native)
+    return native
+
+
+def test_categories_and_queue_endpoints(admin_client, db_session, language):
+    from models.word_categories import WordCategory
+    from crud.table_data import get_or_create_base_word
+    from crud.word_tasks import get_or_create_task
+
+    native = _native(db_session)
+    noun = WordCategory(name="Nouns", slug="noun")
+    db_session.add(noun)
+    db_session.commit()
+    db_session.refresh(noun)
+
+    cats = admin_client.get("/api/admin/word-ingestion/categories").json()["categories"]
+    by_slug = {c["slug"]: c for c in cats}
+    assert by_slug["noun"]["pipeline_mode"] == "full"
+
+    word = get_or_create_base_word(db_session, "mesa", language.id, noun.id)
+    get_or_create_task(db_session, word.id, "manual_form", reason="awaiting paradigm")
+    queue = admin_client.get("/api/admin/word-ingestion/queue").json()["queue"]
+    assert len(queue) == 1
+    assert queue[0]["word_text"] == "mesa"
+    assert queue[0]["status"] == "pending"
+
+
+def test_confirm_stub_word(admin_client, db_session, language):
+    from models.word_categories import WordCategory
+    from models.base_words import BaseWord
+
+    native = _native(db_session)
+    cat = WordCategory(name="Proper nouns", slug="proper_noun")
+    db_session.add(cat)
+    db_session.commit()
+    db_session.refresh(cat)
+
+    resp = admin_client.post("/api/admin/word-ingestion/confirm", json={
+        "lemma_text": "Madrid", "language_id": str(language.id),
+        "word_category_id": str(cat.id), "native_language_id": str(native.id),
+    })
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["mode"] == "stub" and data["complete_for_class"] is True
+    assert db_session.query(BaseWord).filter_by(text="Madrid").count() == 1
+
+
+def test_confirm_full_word_stays_partial(admin_client, db_session, language):
+    from models.word_categories import WordCategory
+
+    native = _native(db_session)
+    cat = WordCategory(name="Nouns", slug="noun")
+    db_session.add(cat)
+    db_session.commit()
+    db_session.refresh(cat)
+
+    resp = admin_client.post("/api/admin/word-ingestion/confirm", json={
+        "lemma_text": "mesa", "language_id": str(language.id),
+        "word_category_id": str(cat.id), "native_language_id": str(native.id),
+        "translation": "table",
+    })
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["mode"] == "full"
+    assert data["task_status"] == "partial"
+    assert "assignment" in data["missing"]
+    queue = admin_client.get("/api/admin/word-ingestion/queue").json()["queue"]
+    assert [q["word_text"] for q in queue] == ["mesa"]
+
+
+def test_confirm_light_word_assigns_single_rule(admin_client, db_session, language):
+    from models.word_categories import WordCategory
+    from models.grammar_rules import GrammarRule
+
+    native = _native(db_session)
+    cat = WordCategory(name="Articles", slug="article")
+    db_session.add(cat)
+    db_session.commit()
+    db_session.refresh(cat)
+    from models.canonical_rules import CanonicalRule
+
+    canon = CanonicalRule(
+        native_language_id=native.id, target_language_id=language.id,
+        word_category_id=cat.id, level="A1", name="Definite articles",
+        description="Articles", position=1, slug="definite-articles", is_active=True,
+    )
+    db_session.add(canon)
+    db_session.commit()
+    db_session.refresh(canon)
+    db_session.add(GrammarRule(
+        name="Definite articles", language_id=language.id,
+        word_category_id=cat.id, canonical_rule_id=canon.id,
+    ))
+    db_session.commit()
+
+    resp = admin_client.post("/api/admin/word-ingestion/confirm", json={
+        "lemma_text": "el", "language_id": str(language.id),
+        "word_category_id": str(cat.id), "native_language_id": str(native.id),
+        "translation": "the",
+    })
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["mode"] == "light"
+    assert data["grammar_rule_name"] == "Definite articles"
+    assert data["complete_for_class"] is True

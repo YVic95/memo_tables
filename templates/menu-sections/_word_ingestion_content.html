@@ -1,5 +1,5 @@
-<link rel="stylesheet" href="/static/css/word-ingestion.css?v=11">
-<script src="/static/js/word-ingestion.js?v=17" defer></script>
+<link rel="stylesheet" href="/static/css/word-ingestion.css?v=12">
+<script src="/static/js/word-ingestion.js?v=18" defer></script>
 <section class="word-ingestion" aria-label="Word ingestion">
   <header class="wi-head">
     <h1>Word ingestion</h1>
@@ -88,8 +88,58 @@
 
   <section class="wi-tabpanel" id="wiTab-open_class_words" role="tabpanel" hidden>
     <div class="card">
-      <h2>Individual open-class words</h2>
-      <div class="empty">Single-word pipeline (lookup → classify → suitability report) — form is the next slice. The backend endpoint <code>POST /api/admin/word-ingestion/run</code> is already live.</div>
+      <h2>Individual words
+        <span class="wi-help" tabindex="0" data-tip="Type a word or pick an unfinished one from the queue — both run the same pipeline (lookup → classify → suitability report). Nothing is saved until you confirm the report; confirming creates the word row (light words also get covering rule/forms; full words stay partial until Phase 3 generation).">?</span>
+      </h2>
+      <div class="toolbar">
+        <div class="chips" id="wiWordModeChips">
+          <button type="button" data-mode="type" class="is-active">Type a word</button>
+          <button type="button" data-mode="pick">Select unfinished</button>
+        </div>
+        <select id="wiWordPairSelect" aria-label="Language pair"></select>
+      </div>
+
+      <div id="wiTypedBlock">
+        <div class="wi-form-grid">
+          <label>Word <input id="wiWordText" type="text" placeholder="e.g. mesa (inflected forms resolve to the lemma)"></label>
+          <label>Word type <select id="wiWordCategory"><option value="">detect</option></select></label>
+          <label>Context sentence <input id="wiWordContext" type="text" placeholder="optional — helps homographs"></label>
+          <label>Gloss / meaning <input id="wiWordGloss" type="text" placeholder="optional"></label>
+          <label>Sense hint <input id="wiWordSense" type="text" placeholder="only if this word has several meanings"></label>
+          <label>Translation <input id="wiWordTranslation" type="text" placeholder="optional — otherwise generated for light words"></label>
+        </div>
+      </div>
+
+      <div id="wiPickBlock" hidden>
+        <div class="toolbar">
+          <select id="wiQueueSelect" aria-label="Unfinished words" style="flex:1;min-width:220px"></select>
+          <button class="btn secondary" id="wiQueueRefresh" type="button">Refresh queue</button>
+        </div>
+        <p class="note">Selecting a row runs the <b>same pipeline as a newly typed word</b> — pieces already stored are reused automatically; there is no separate “resume” step.</p>
+      </div>
+
+      <div class="actions">
+        <button class="btn" id="wiRunWordBtn" type="button">Run pipeline</button>
+        <span class="stage-note" id="wiWordMsg" role="status" style="margin:0"></span>
+      </div>
+      <div id="wiWordStages"><div class="empty">Type a word (or pick an unfinished one) and press <b>Run pipeline</b>.</div></div>
+
+      <div class="wi-confirm" id="wiWordConfirm" hidden>
+        <h3>Confirm &amp; save</h3>
+        <p class="note" id="wiConfirmDesc" style="margin-top:0"></p>
+        <div class="wi-form-grid">
+          <label>Word type (confirm / correct)
+            <select id="wiConfirmCategory"></select>
+          </label>
+          <label>Translation (native language)
+            <input id="wiConfirmTranslation" type="text" placeholder="optional">
+          </label>
+        </div>
+        <div class="actions">
+          <button class="btn" id="wiConfirmBtn" type="button">Save word</button>
+        </div>
+        <div class="stage-note" id="wiConfirmMsg" role="status"></div>
+      </div>
     </div>
   </section>
 
