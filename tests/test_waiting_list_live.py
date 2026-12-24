@@ -40,6 +40,7 @@ SUPABASE_RLS_MIGRATION = (
 SUPABASE_WAITING_LIST_MIGRATIONS = (
     SUPABASE_RLS_MIGRATION,
     REPO_ROOT / "supabase/migrations/20261224000002_signup_waiting_list_entry.sql",
+    REPO_ROOT / "supabase/migrations/20261224000003_waiting_list_signup_origin_guard.sql",
 )
 
 READ_POLICY = "memo_tables_read_admin_waiting_list_entries"
@@ -131,6 +132,25 @@ def waiting_list_postgres():
         with leaving_host_logging_alone():
             command.upgrade(Config(ALEMBIC_INI), PRE_WAITING_LIST_REVISION)
 
+        # The origin-guard migration registers its function on the
+        # cluster-wide `authenticator` role (Postgres roles are not
+        # per-database). Capture any pre-existing registration so the
+        # teardown can restore it instead of blindly resetting: on a
+        # migrated dev stack the guard must stay registered in the dev
+        # database, while on an unmigrated one the test's registration
+        # (pointing at a function that only exists in the disposable
+        # database) must be undone.
+        with engine.connect() as connection:
+            rolconfig = _authenticator_rolconfig(connection)
+        previous_pre_request = next(
+            (
+                entry.split("=", 1)[1]
+                for entry in rolconfig or []
+                if entry.startswith("pgrst.db_pre_request=")
+            ),
+            None,
+        )
+
         with engine.begin() as connection:
             for migration in SUPABASE_WAITING_LIST_MIGRATIONS:
                 connection.exec_driver_sql(migration.read_text())
@@ -138,7 +158,28 @@ def waiting_list_postgres():
         with leaving_host_logging_alone():
             command.upgrade(Config(ALEMBIC_INI), "head")
 
-        yield engine
+        try:
+            yield engine
+        finally:
+            with engine.begin() as connection:
+                if previous_pre_request is None:
+                    connection.exec_driver_sql(
+                        "alter role authenticator reset pgrst.db_pre_request"
+                    )
+                else:
+                    connection.exec_driver_sql(
+                        "alter role authenticator set pgrst.db_pre_request"
+                        f" = '{previous_pre_request.replace(chr(39), chr(39) * 2)}'"
+                    )
+                connection.exec_driver_sql("notify pgrst, 'reload config'")
+
+
+def _authenticator_rolconfig(connection):
+    """The `authenticator` role's config entries (PostgREST reads its
+    `pgrst.*` settings from here)."""
+    return connection.execute(
+        text("select rolconfig from pg_roles where rolname = 'authenticator'")
+    ).scalar_one()
 
 
 @pytest.fixture()
@@ -513,6 +554,143 @@ class TestSignupRpcAsAnon:
                 text("select count(*) from public.waiting_list_entries")
             ).scalar_one()
         assert count == 0
+
+
+def _run_signup_origin_guard(engine, *, path, method, headers):
+    """Invoke the pre-request guard with PostgREST's request GUCs set.
+
+    PostgREST populates `request.path`, `request.method`, and
+    `request.headers` (a JSON object with lowercase header names) on
+    every Data API request and then calls the registered pre-request
+    function; this helper reproduces that invocation directly.
+    """
+    with engine.begin() as connection:
+        connection.execute(
+            text("select set_config('request.path', :value, true)"),
+            {"value": path},
+        )
+        connection.execute(
+            text("select set_config('request.method', :value, true)"),
+            {"value": method},
+        )
+        connection.execute(
+            text("select set_config('request.headers', :value, true)"),
+            {"value": json.dumps(headers)},
+        )
+        connection.execute(
+            text("select public.waiting_list_signup_origin_guard()")
+        )
+
+
+class TestSignupOriginGuard:
+    def test_evil_origin_post_to_signup_rpc_is_rejected(self, waiting_list_engine):
+        with pytest.raises(DBAPIError) as error:
+            _run_signup_origin_guard(
+                waiting_list_engine,
+                path="/rpc/signup_waiting_list_entry",
+                method="POST",
+                headers={"origin": "https://evil.example.com"},
+            )
+
+        assert "ORIGIN_NOT_ALLOWED" in str(error.value)
+
+    def test_brochure_origin_post_to_signup_rpc_is_allowed(
+        self, waiting_list_engine
+    ):
+        # No exception: the guard lets the brochure dev origin through.
+        _run_signup_origin_guard(
+            waiting_list_engine,
+            path="/rpc/signup_waiting_list_entry",
+            method="POST",
+            headers={"origin": "http://localhost:5173"},
+        )
+
+    def test_absent_origin_post_to_signup_rpc_is_allowed(
+        self, waiting_list_engine
+    ):
+        # Non-browser clients send no Origin header; CORS never
+        # constrained them and #95 accepts that residual risk. Other
+        # headers being present does not change that.
+        _run_signup_origin_guard(
+            waiting_list_engine,
+            path="/rpc/signup_waiting_list_entry",
+            method="POST",
+            headers={"content-type": "application/json"},
+        )
+
+    @pytest.mark.parametrize(
+        "path,method",
+        [
+            ("/rpc/some_other_function", "POST"),
+            ("/waiting_list_entries", "POST"),
+        ],
+        ids=["other-rpc-post", "table-post"],
+    )
+    def test_non_signup_requests_are_untouched(self, waiting_list_engine, path, method):
+        # The guard is scoped to the signup RPC endpoint; every other
+        # Data API request passes through regardless of its Origin, so
+        # the admin panel and other clients are unaffected.
+        _run_signup_origin_guard(
+            waiting_list_engine,
+            path=path,
+            method=method,
+            headers={"origin": "https://evil.example.com"},
+        )
+
+    def test_evil_origin_get_to_signup_rpc_is_rejected(self, waiting_list_engine):
+        # Scoped by endpoint, not method: today PostgREST refuses GET
+        # calls to this volatile function, but if it were ever marked
+        # STABLE an evil-origin GET must still be blocked.
+        with pytest.raises(DBAPIError) as error:
+            _run_signup_origin_guard(
+                waiting_list_engine,
+                path="/rpc/signup_waiting_list_entry",
+                method="GET",
+                headers={"origin": "https://evil.example.com"},
+            )
+
+        assert "ORIGIN_NOT_ALLOWED" in str(error.value)
+
+    def test_capitalized_origin_header_key_is_rejected(self, waiting_list_engine):
+        # HTTP header names are case-insensitive; a gateway that
+        # preserves the client's casing must not bypass the guard.
+        with pytest.raises(DBAPIError) as error:
+            _run_signup_origin_guard(
+                waiting_list_engine,
+                path="/rpc/signup_waiting_list_entry",
+                method="POST",
+                headers={"Origin": "https://evil.example.com"},
+            )
+
+        assert "ORIGIN_NOT_ALLOWED" in str(error.value)
+
+    def test_guard_execute_grants_and_registration(self, waiting_list_engine):
+        with waiting_list_engine.connect() as connection:
+            grants = connection.execute(
+                text(
+                    "select has_function_privilege('anon', :signature, 'EXECUTE'),"
+                    " has_function_privilege('authenticated', :signature, 'EXECUTE'),"
+                    " has_function_privilege('service_role', :signature, 'EXECUTE'),"
+                    " has_function_privilege('public', :signature, 'EXECUTE')"
+                ),
+                {"signature": "public.waiting_list_signup_origin_guard()"},
+            ).one()
+            rolconfig = _authenticator_rolconfig(connection)
+
+        # PostgREST invokes the guard as the caller's Data API role, so
+        # anon/authenticated/service_role each need EXECUTE; PUBLIC does
+        # not get it.
+        anon_granted, authenticated_granted, service_role_granted, public_granted = grants
+        assert anon_granted
+        assert authenticated_granted
+        assert service_role_granted
+        assert not public_granted
+
+        # The migration registers the guard as PostgREST's pre-request
+        # function on the authenticator role.
+        assert "pgrst.db_pre_request=public.waiting_list_signup_origin_guard" in (
+            rolconfig or ""
+        )
 
 
 class TestAdminPolicyPath:
