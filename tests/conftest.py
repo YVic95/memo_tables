@@ -59,6 +59,13 @@ def _visit_UUID(self, type_, **kw):
 SQLiteTypeCompiler.visit_UUID = _visit_UUID
 
 
+def _visit_JSONB(self, type_, **kw):
+    return "JSON"
+
+
+SQLiteTypeCompiler.visit_JSONB = _visit_JSONB
+
+
 @pytest.fixture()
 def db_session():
     engine = create_engine("sqlite:///:memory:")

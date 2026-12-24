@@ -1,0 +1,195 @@
+"""Staged word-ingestion run orchestration (Phase 2, report only).
+
+Generator yielding (event, data) stage events for the SSE router:
+lookup (incl. lemma-first resolution) -> classify (only when needed) ->
+route light/full -> suitability report. No word rows are created and no
+content is generated in this slice — persistence of a confirmed word and
+the light pipeline land with the UI slices. Decider and lemmatizer are
+injectable for tests; production defaults use the saved models.
+"""
+
+import uuid
+from typing import Callable, Iterator
+
+from sqlalchemy.orm import Session
+
+from graphs.category_table_config import pipeline_mode_for_slug
+from graphs.llm import DecisionError
+from models.word_categories import WordCategory
+from services.word_classification import classify_word
+from services.word_lemmatization import make_generative_lemmatizer
+from services.word_lookup import (
+    AMBIGUOUS,
+    EXISTS_COMPLETE,
+    MULTI_WORD,
+    resolve_typed_word,
+)
+from services.word_suitability import build_suitability_report
+
+
+def _category_slug(db: Session, category_id: uuid.UUID | None) -> str | None:
+    if category_id is None:
+        return None
+    row = db.get(WordCategory, category_id)
+    return row.slug if row else None
+
+
+def _default_lemmatizer(db: Session, request: dict) -> Callable[[str], str | None]:
+    from models.language import Language
+
+    target = db.get(Language, request["language_id"])
+    return make_generative_lemmatizer(
+        target_language_name=(target.name if target else "") or (target.code if target else ""),
+        target_language_code=target.code if target else None,
+        context_sentence=request.get("context_sentence"),
+    )
+
+
+def run_word_ingestion_events(
+    db: Session,
+    request: dict,
+    *,
+    lemmatize: Callable[[str], str | None] | None = None,
+    decider=None,
+    log_decisions: bool = True,
+) -> Iterator[tuple[str, dict]]:
+    """Yield (event_name, data) stages. Terminal events: `done` or `error`.
+
+    request keys: text, language_id, native_language_id (optional),
+    word_category_id (optional hint), sense_hint, context_sentence, gloss,
+    translation_present (optional bool, suitability property hint).
+    """
+    stage = "lookup"
+    try:
+        yield "stage_start", {"stage": stage}
+        resolve_lemmatize = lemmatize
+        if resolve_lemmatize is None and request.get("use_generative_lemmatizer", True):
+            resolve_lemmatize = _default_lemmatizer(db, request)
+        lookup = resolve_typed_word(
+            db,
+            request["text"],
+            language_id=request["language_id"],
+            word_category_id=request.get("word_category_id"),
+            sense_hint=request.get("sense_hint", ""),
+            lemmatize=resolve_lemmatize,
+        )
+        lookup_data = lookup.to_dict()
+        yield "stage_complete", {"stage": stage, "lookup": lookup_data}
+
+        if lookup.outcome == MULTI_WORD:
+            yield "done", {
+                "route": "multi_word",
+                "lookup": lookup_data,
+                "message": "Multi-word input cannot be ingested as a single word.",
+            }
+            return
+        if lookup.outcome == AMBIGUOUS:
+            yield "done", {
+                "route": "ambiguous",
+                "lookup": lookup_data,
+                "message": "Multiple candidate rows — admin must pick category/sense.",
+            }
+            return
+        if lookup.outcome == EXISTS_COMPLETE:
+            yield "done", {
+                "route": "exists_complete",
+                "lookup": lookup_data,
+                "message": "Word already covered; nothing to do.",
+            }
+            return
+
+        # Category + lemma text resolution.
+        lemma_text = (
+            lookup.base_word.text
+            if lookup.base_word
+            else (lookup.lemma_resolution.get("lemma") or lookup.typed_text)
+        )
+        slug = _category_slug(db, lookup.base_word.word_category_id) if lookup.base_word else None
+        slug = slug or _category_slug(db, request.get("word_category_id"))
+        classification = None
+
+        if slug is None:
+            stage = "classify"
+            yield "stage_start", {"stage": stage}
+            classification = classify_word(
+                db,
+                lemma_text,
+                language_id=request["language_id"],
+                native_language_id=request.get("native_language_id"),
+                context_sentence=request.get("context_sentence"),
+                gloss=request.get("gloss"),
+                base_word_id=lookup.base_word.id if lookup.base_word else None,
+                decider=decider,
+                log_decisions=log_decisions,
+            )
+            yield "stage_complete", {"stage": stage, "classification": classification}
+            if classification["language_check"]["status"] == "native_suspected":
+                yield "done", {
+                    "route": "stopped_language",
+                    "lookup": lookup_data,
+                    "classification": classification,
+                    "message": (
+                        "Decision model believes this is a native-language word; "
+                        "ingestion stopped for admin feedback."
+                    ),
+                }
+                return
+            slug = classification["primary_slug"]
+
+        try:
+            mode = pipeline_mode_for_slug(slug)
+        except ValueError:
+            yield "done", {
+                "route": "unknown_category",
+                "lookup": lookup_data,
+                "classification": classification,
+                "category_slug": slug,
+                "message": f"Category slug {slug!r} has no pipeline mode.",
+            }
+            return
+
+        if mode == "light":
+            yield "done", {
+                "route": "light",
+                "mode": mode,
+                "category_slug": slug,
+                "lookup": lookup_data,
+                "classification": classification,
+                "message": "Light-class word — no suitability or generation in Phase 2 report.",
+            }
+            return
+
+        stage = "suitability"
+        yield "stage_start", {"stage": stage}
+        properties: dict = {}
+        if request.get("context_sentence"):
+            properties["context_sentence"] = request["context_sentence"]
+        if request.get("gloss"):
+            properties["gloss"] = request["gloss"]
+        if request.get("translation_present") is not None:
+            properties["has_translation"] = bool(request["translation_present"])
+        suitability = build_suitability_report(
+            db,
+            lemma_text,
+            word_category_slug=slug,
+            language_id=request["language_id"],
+            properties=properties,
+            base_word=lookup.base_word,
+            decider=decider,
+            log_decisions=log_decisions,
+        )
+        yield "stage_complete", {"stage": stage, "suitability": suitability}
+        yield "done", {
+            "route": "full",
+            "mode": mode,
+            "category_slug": slug,
+            "lookup": lookup_data,
+            "classification": classification,
+            "suitability": suitability,
+            "message": "Suitability report complete (no generation in Phase 2).",
+        }
+    except DecisionError as exc:
+        yield "error", {"stage": stage, "message": f"Decision model unavailable: {exc}"}
+    except Exception as exc:  # keep SSE stream terminal-clean; detail logged by caller framework
+        db.rollback()
+        yield "error", {"stage": stage, "message": f"Word ingestion run failed at {stage}: {type(exc).__name__}"}
