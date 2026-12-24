@@ -30,14 +30,21 @@
 .word-ingestion .chips{display:flex;flex-wrap:wrap;gap:6px}
 .word-ingestion .chips button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;font-size:13px;cursor:pointer;color:var(--ink)}
 .word-ingestion .chips button.is-active{background:var(--ink);color:#fff;border-color:var(--ink)}
-.word-ingestion .flow-step{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0;background:#fbfcfe}
-.word-ingestion .flow-step .n{width:26px;height:26px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:center;flex:none}
-.word-ingestion .flow-step.done .n{background:var(--ok-soft);color:var(--ok)}
-.word-ingestion .flow-step.locked{opacity:.55}
-.word-ingestion .flow-main{flex:1}
-.word-ingestion .flow-main .d{display:block;color:var(--muted);font-size:12.5px;margin-top:3px;line-height:1.5}
-.word-ingestion .flow-main strong{font-size:14.5px}
-.word-ingestion .flow-step .btns{display:flex;gap:6px;flex:none}
+.word-ingestion .chips button.done{border-color:var(--ok);color:var(--ok);font-weight:700}
+.word-ingestion .chips button.done.is-active{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}
+.word-ingestion .wi-stepper{display:flex;margin-bottom:16px}
+.word-ingestion .wi-step-tab{flex:1;display:flex;align-items:center;gap:9px;padding:10px 14px;border:1px solid var(--line);border-left:0;background:#fbfcfe;color:var(--ink);font:inherit;font-size:13.5px;text-align:left;cursor:pointer;position:relative}
+.word-ingestion .wi-step-tab:first-child{border-left:1px solid var(--line);border-radius:10px 0 0 10px}
+.word-ingestion .wi-step-tab:last-child{border-radius:0 10px 10px 0}
+.word-ingestion .wi-step-tab .n{width:24px;height:24px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center;flex:none}
+.word-ingestion .wi-step-tab.done .n{background:var(--ok-soft);color:var(--ok)}
+.word-ingestion .wi-step-tab .wi-step-label{flex:1;font-weight:600}
+.word-ingestion .wi-step-tab.is-active{background:#fff;font-weight:700;box-shadow:inset 0 -3px 0 var(--accent);z-index:1}
+.word-ingestion .wi-step-tab.locked{opacity:.55;cursor:not-allowed}
+.word-ingestion .wi-step-tab.locked .n{background:#eef1f4;color:var(--muted)}
+.word-ingestion .wi-tabpanel[hidden]{display:none}
+.word-ingestion .wi-step-arrow{align-self:center;color:var(--muted);font-size:20px;font-weight:700;padding:0 5px;flex:none;line-height:1}
+@media (max-width:760px){.word-ingestion .wi-step-tab .pill{display:none}}
 .word-ingestion .stat-row{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
 .word-ingestion .stat{border:1px solid var(--line);border-radius:8px;padding:10px 14px;text-align:center;min-width:110px;background:#fbfcfe}
 .word-ingestion .stat b{display:block;font-size:18px}
@@ -56,6 +63,12 @@
 .word-ingestion .progbar i.partial{background:var(--accent)}
 .word-ingestion .empty{border:1.5px dashed var(--line);border-radius:var(--radius);padding:30px 20px;text-align:center;color:var(--muted);background:#fff}
 .word-ingestion .stage-note{font-size:12.5px;color:var(--muted);margin-top:10px;min-height:16px}
+.word-ingestion .wi-progress{margin-top:8px;max-width:520px}
+.word-ingestion .wi-progress-track{height:8px;border-radius:4px;background:var(--border,#d0d7de);overflow:hidden}
+.word-ingestion .wi-progress-bar{height:100%;width:0;background:var(--accent,#2563eb);transition:width .25s ease}
+.word-ingestion .wi-progress .muted{margin-top:4px}
+.word-ingestion .wi-light-banner{margin-top:8px;padding:7px 10px;border:1px solid var(--border,#d8a400);border-left:4px solid #d8a400;border-radius:6px;font-size:12.5px;background:rgba(216,164,0,.08)}
+.word-ingestion #wiInvCats button.is-running{border-color:var(--accent,#2563eb);font-weight:600}
 .word-ingestion code{background:#eef1f4;border-radius:4px;padding:1px 6px;font-size:12.5px}
 .word-ingestion .wi-help{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1.5px solid var(--muted);color:var(--muted);font-size:11px;font-weight:700;cursor:help;vertical-align:middle;margin-left:5px;line-height:1;background:#fff}
 .word-ingestion .wi-help:hover,.word-ingestion .wi-help:focus{border-color:var(--accent);color:var(--accent);outline:none}

@@ -22,6 +22,8 @@ def get_language_pairs(db: Session) -> list[dict]:
         target = db.query(Language).filter(Language.id == p.target_language_id).first()
         result.append({
             "pair_id": p.pair_id,
+            "native_language_id": p.native_language_id,
+            "target_language_id": p.target_language_id,
             "native_name": native.name if native else "Unknown",
             "native_code": get_language_code(db, p.native_language_id),
             "target_name": target.name if target else "Unknown",

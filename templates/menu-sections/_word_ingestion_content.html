@@ -1,18 +1,15 @@
-<link rel="stylesheet" href="/static/css/word-ingestion.css?v=6">
-<script src="/static/js/word-ingestion.js?v=9" defer></script>
+<link rel="stylesheet" href="/static/css/word-ingestion.css?v=11">
+<script src="/static/js/word-ingestion.js?v=17" defer></script>
 <section class="word-ingestion" aria-label="Word ingestion">
   <header class="wi-head">
-    <h1>Word ingestion — paradigm tables</h1>
-    <p>Ensure every rule's paradigm table rows exist, derived from its saved exercise-template blueprints.</p>
+    <h1>Word ingestion</h1>
   </header>
 
-  <div class="card">
-    <h2>Order of work — forced sequence
-      <span class="wi-help" tabindex="0" data-tip="Step 1's Proceed stays blocked until every rule that should have rows (its blueprints define them) actually has them — no mismatches either. Rules with no expected rows don't block it. Reset returns a step to pending and re-locks later steps.">?</span>
-    </h2>
-    <div id="wiSequence"><div class="empty">Loading sequence…</div></div>
-  </div>
+  <nav class="wi-stepper" id="wiSequence" role="tablist" aria-label="Word ingestion steps">
+    <div class="empty" style="flex:1">Loading steps…</div>
+  </nav>
 
+  <section class="wi-tabpanel" id="wiTab-table_creation" role="tabpanel">
   <div class="card">
     <h2>Paradigm tables per rule
       <span class="wi-help" tabindex="0" data-tip="One row per grammar rule in the database. Expected rows come from each rule's saved exercise-template blueprints; populated rows are GrammarRuleRows already in the database. The bar shows populated ÷ expected. Rules without paradigm rows in any blueprint stay blocked until the separate table-generation flow runs.">?</span>
@@ -45,6 +42,71 @@
       <span class="wi-help" tabindex="0" data-tip="Writes GrammarRuleRows for ready rules only. Existing rows and label mismatches are never overwritten; blocked rules are untouched.">?</span>
     </div>
     <div class="stage-note" id="wiStatus" role="status"></div>
+  </div>
+  </section>
+
+  <section class="wi-tabpanel" id="wiTab-closed_class_inventories" role="tabpanel" hidden>
+  <div class="card">
+    <h2>Closed-class inventories
+      <span class="wi-help" tabindex="0" data-tip="Finite inventories (articles, prepositions, pronouns…) collected from lessons and blueprint examples. You approve each candidate; only approved words run through the light pipeline (create word, translation, covering rule, forms). Gaps become queued word tasks. When an inventory is exhaustive, mark it closed.">?</span>
+    </h2>
+    <div class="toolbar">
+      <select id="wiPairSelect" aria-label="Language pair"></select>
+      <div class="chips" id="wiInvCats">
+        <button type="button" data-cat="article" class="is-active">Article</button>
+        <button type="button" data-cat="preposition">Preposition</button>
+        <button type="button" data-cat="pronoun">Pronoun</button>
+        <button type="button" data-cat="determiner">Determiner</button>
+        <button type="button" data-cat="conjunction">Conjunction</button>
+        <button type="button" data-cat="interjection">Interjection</button>
+        <button type="button" data-cat="numeral">Numeral</button>
+        <button type="button" data-cat="composite">Composite</button>
+        <button type="button" data-cat="particle">Particle</button>
+      </div>
+    </div>
+    <div id="wiInvStatus" class="stat-row"><span class="muted small">Pick a pair and category, then collect candidates.</span></div>
+    <div class="wi-tablewrap">
+      <table class="wi-table">
+        <thead><tr><th>Word</th><th>Sources</th><th>Status</th><th>Import</th><th></th></tr></thead>
+        <tbody id="wiInvBody"><tr><td colspan="5" class="muted">No candidates loaded.</td></tr></tbody>
+      </table>
+    </div>
+    <div class="actions">
+      <button class="btn secondary" id="wiCollectBtn" type="button">Collect candidates</button>
+      <button class="btn" id="wiRunLightBtn" type="button" disabled>Run light pipeline (approved)</button>
+      <button class="btn ghost" id="wiCloseInvBtn" type="button" disabled>Mark closed</button>
+      <span class="wi-help" tabindex="0" data-tip="Collect scrapes blueprint examples, frequent lesson tokens, and existing words. Approve/Reject decides each candidate. Run light pipeline creates BaseWords for approved items (translation + covering rule + forms); anything missing becomes a queued word task. Mark closed means you judge the inventory exhaustive.">?</span>
+    </div>
+    <div class="stage-note" id="wiInvMsg" role="status"></div>
+    <div id="wiLightProgress" class="wi-progress" hidden>
+      <div class="wi-progress-track"><div id="wiLightBar" class="wi-progress-bar"></div></div>
+      <div id="wiLightText" class="muted small" role="status"></div>
+    </div>
+    <div id="wiLightBanner" class="wi-light-banner" role="status" hidden></div>
+  </div>
+  </section>
+
+  <section class="wi-tabpanel" id="wiTab-open_class_words" role="tabpanel" hidden>
+    <div class="card">
+      <h2>Individual open-class words</h2>
+      <div class="empty">Single-word pipeline (lookup → classify → suitability report) — form is the next slice. The backend endpoint <code>POST /api/admin/word-ingestion/run</code> is already live.</div>
+    </div>
+  </section>
+
+  <div class="modal-overlay" id="wi-light-modal-overlay" aria-hidden="true">
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="wi-light-modal-title">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h3 id="wi-light-modal-title">Run light pipeline?</h3>
+          <button type="button" class="close-button" data-wi-light-close aria-label="Close">&times;</button>
+        </div>
+        <p id="wi-light-modal-text">Create words for approved items?</p>
+        <div class="modal-buttons">
+          <button type="button" data-wi-light-close>Cancel</button>
+          <button type="submit" id="wi-confirm-light">Run pipeline</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div class="modal-overlay" id="wi-ensure-modal-overlay" aria-hidden="true">

@@ -61,6 +61,7 @@ from models.waiting_list_entries import WaitingListEntry
 from models.word_tasks import WordTask
 from models.word_ingestion_decisions import WordIngestionDecision
 from models.word_ingestion_sequence_steps import WordIngestionSequenceStep
+from models.closed_class_inventories import ClosedClassInventory, ClosedClassInventoryItem
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

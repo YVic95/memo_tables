@@ -13,50 +13,59 @@
     return body;
   }
 
-  const STEP_META = {
-    table_creation: ["Create paradigm tables from templates", "Ensure GrammarRuleRows exist for every templated rule."],
-    closed_class_inventories: ["Closed-class inventories", "Scrape → approve → light pipeline per closed category."],
-    open_class_words: ["Individual open-class words", "Single-word pipeline (UI-2), after inventories."],
+  const STEP_TITLES = {
+    table_creation: "Paradigm tables",
+    closed_class_inventories: "Closed-class inventories",
+    open_class_words: "Individual words",
   };
+  let activeStepKey = null;
 
-  function renderSequence(steps) {
-    $("#wiSequence").innerHTML = steps.map((s, i) => {
-      const [title, desc] = STEP_META[s.step_key] || [s.step_key, ""];
-      const pill = s.done
-        ? `<span class="pill ${s.status === "overridden" ? "warn" : "ok"}">${esc(s.status)}${s.completed_by ? " · " + esc(s.completed_by) : ""}</span>`
-        : s.can_proceed ? `<span class="pill info">ready to proceed ✓</span>`
-        : s.unlocked ? `<span class="pill grey" ${s.blocking_reason ? `data-tip="${esc(s.blocking_reason)}"` : ""}>blocked</span>` : `<span class="pill grey">${i === 0 ? "run first" : "waiting for step " + i}</span>`;
-      const canProceed = s.can_proceed !== undefined ? s.can_proceed : s.unlocked;
-      return `<div class="flow-step${s.done ? " done" : ""}${s.unlocked || s.done ? "" : " locked"}">
-        <span class="n">${i + 1}</span>
-        <div class="flow-main"><strong>${esc(title)}</strong>
-          <span class="d">${esc(desc)}${s.completed_at ? " · " + esc(s.completed_at) : ""}</span>
-        </div>
-        ${pill}
-        <div class="btns">
-          <button type="button" class="btn secondary" data-seq="complete" data-step="${esc(s.step_key)}" title="${esc(s.blocking_reason || "All expected rules are populated — proceed to the next step")}" ${s.done || !canProceed ? "disabled" : ""}>Proceed</button>
-          <button type="button" class="btn ghost" data-seq="reset" data-step="${esc(s.step_key)}" title="Return to pending; later steps re-lock" ${s.done ? "" : "disabled"}>Reset</button>
-        </div>
-      </div>`;
-    }).join("");
-    document.querySelectorAll("[data-seq]").forEach((btn) =>
-      btn.addEventListener("click", () => sequenceAction(btn.dataset.seq, btn.dataset.step)));
+  function activateStep(stepKey, steps) {
+    activeStepKey = stepKey;
+    document.querySelectorAll(".wi-step-tab").forEach((tab) => {
+      const isActive = tab.dataset.stepTab === stepKey;
+      tab.classList.toggle("is-active", isActive);
+      tab.setAttribute("aria-selected", String(isActive));
+    });
+    document.querySelectorAll(".wi-tabpanel").forEach((panel) => {
+      panel.hidden = panel.id !== `wiTab-${stepKey}`;
+    });
+    void steps;
   }
 
-  async function sequenceAction(action, stepKey) {
-    const path = action === "reset"
-      ? "/api/admin/word-ingestion/sequence/reset"
-      : "/api/admin/word-ingestion/sequence/complete";
-    // "complete" is the derived-gate proceed (server enforces the gate).
-    try {
-      const data = await api(path, {
-        method: "POST",
-        body: JSON.stringify({ step_key: stepKey, overridden: action === "override" }),
-      });
-      renderSequence(data.steps);
-      setStatus(`Sequence step ${stepKey}: ${action}.`);
-      loadTables();
-    } catch (e) { setStatus(e.message); }
+  // One-line step tabs: done ✓ / current / locked 🔒 (reason in tooltip on
+  // click). No Proceed buttons — steps complete automatically when their
+  // derived gates are satisfied; step 3 is endless by design and only
+  // needs unlocking, never "finishing".
+  function renderSequence(steps) {
+    $("#wiSequence").innerHTML = steps.map((s, i) => {
+      const title = STEP_TITLES[s.step_key] || s.step_key;
+      const locked = !s.done && !s.unlocked;
+      const pill = s.done
+        ? `<span class="pill ${s.status === "overridden" ? "warn" : "ok"}">done ✓</span>`
+        : locked ? `<span class="pill grey">🔒 locked</span>`
+        : s.can_proceed ? `<span class="pill info">ready ✓</span>`
+        : `<span class="pill grey">in progress</span>`;
+      const tip = locked || (s.unlocked && !s.done && !s.can_proceed)
+        ? ` data-tip="${esc(s.blocking_reason || "Locked by previous step")}"`
+        : "";
+      return `<button type="button" role="tab" class="wi-step-tab${s.done ? " done" : ""}${locked ? " locked" : ""}" data-step-tab="${esc(s.step_key)}" data-unlocked="${s.unlocked || s.done ? "1" : ""}"${tip} aria-selected="false">
+        <span class="n">${s.done ? "✓" : i + 1}</span>
+        <span class="wi-step-label">${esc(title)}</span>
+        ${pill}
+      </button>`;
+    }).join(`<span class="wi-step-arrow" aria-hidden="true">›</span>`);
+    document.querySelectorAll("[data-step-tab]").forEach((tab) =>
+      tab.addEventListener("click", () => {
+        if (!tab.dataset.unlocked) return; // locked: document handler shows the tooltip
+        activateStep(tab.dataset.stepTab, steps);
+      }));
+    const current = steps.find((s) => !s.done && s.unlocked) || steps[0];
+    if (current && (!activeStepKey || !steps.some((s) => s.step_key === activeStepKey && (s.done || s.unlocked)))) {
+      activateStep(current.step_key, steps);
+    } else if (activeStepKey) {
+      activateStep(activeStepKey, steps);
+    }
   }
 
   function setStatus(msg) { const el = $("#wiStatus"); if (el) el.textContent = msg; }
@@ -169,6 +178,365 @@
     } catch (e) { $("#wiSequence").innerHTML = `<span class="muted">${esc(e.message)}</span>`; }
   }
 
+  /* ---------------- closed-class inventories ---------------- */
+  let currentInventoryId = null;
+  let currentCategorySlug = null;
+  let currentItems = [];
+  // Active light-pipeline run (survives category-tab switches): captured at
+  // click time so streamed events never land on the wrong inventory.
+  let lightRun = null; // {inventoryId, slug, label, index, total}
+
+  function invMsg(msg) { const el = $("#wiInvMsg"); if (el) el.textContent = msg; }
+
+  function categoryLabel(slug) {
+    if (!slug) return "another category";
+    const chip = document.querySelector(`#wiInvCats button[data-cat="${slug}"]`);
+    if (!chip) return slug;
+    return (chip.dataset.label || chip.textContent).replace(/\s*✓$/, "").replace(/\s*⟳.*$/, "").trim();
+  }
+
+  function updateLightRunUI() {
+    document.querySelectorAll("#wiInvCats button").forEach((chip) => {
+      if (!chip.dataset.label) chip.dataset.label = chip.textContent.replace(/\s*✓$/, "").replace(/\s*⟳.*$/, "").trim();
+      const running = lightRun && chip.dataset.cat === lightRun.slug;
+      chip.classList.toggle("is-running", !!running);
+      chip.textContent = chip.dataset.label
+        + (chip.dataset.done ? " ✓" : "")
+        + (running ? ` ⟳ ${lightRun.index}/${lightRun.total}` : "");
+    });
+    const box = $("#wiLightProgress");
+    if (box) box.hidden = !(lightRun && lightRun.inventoryId === currentInventoryId);
+    const banner = $("#wiLightBanner");
+    if (banner) {
+      if (lightRun && lightRun.inventoryId !== currentInventoryId) {
+        banner.hidden = false;
+        banner.innerHTML = `⟳ Running <b>${esc(lightRun.label)}</b> light pipeline — ${lightRun.index}/${lightRun.total} imported. `
+          + `You are viewing <b>${esc(categoryLabel(currentCategorySlug))}</b>; the run continues in the background.`;
+      } else {
+        banner.hidden = true;
+      }
+    }
+  }
+
+  function updateInvButtons() {
+    if (lightRun) { // one run at a time, whatever tab is being viewed
+      $("#wiRunLightBtn").disabled = true;
+      $("#wiCollectBtn").disabled = true;
+      $("#wiCloseInvBtn").disabled = true;
+      return;
+    }
+    const hasApproved = currentItems.some((i) => i.status === "approved");
+    $("#wiCollectBtn").disabled = false;
+    $("#wiRunLightBtn").disabled = !currentInventoryId || !hasApproved;
+    $("#wiCloseInvBtn").disabled = !currentInventoryId;
+  }
+
+  function selectedPair() {
+    const sel = $("#wiPairSelect");
+    const opt = sel.options[sel.selectedIndex];
+    return opt ? JSON.parse(opt.dataset.pair) : null;
+  }
+
+  function selectedCategory() {
+    return document.querySelector("#wiInvCats button.is-active")?.dataset.cat || "article";
+  }
+
+  function renderInvStatus(summary) {
+    if (!summary) { $("#wiInvStatus").innerHTML = `<span class="muted small">Pick a pair and category, then collect candidates.</span>`; return; }
+    const c = summary.counts || {};
+    $("#wiInvStatus").innerHTML = [
+      [summary.category_slug, "category"],
+      [summary.status, "inventory"],
+      [c.candidate || 0, "candidates"],
+      [c.approved || 0, "approved"],
+      [c.rejected || 0, "rejected"],
+      [c.imported || 0, "imported"],
+    ].map(([n, label]) => `<div class="stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`).join("");
+  }
+
+  function sourceLabel(sources) {
+    return (sources || []).map((s) => {
+      if (s.type === "blueprint") return `blueprint · ${s.rule_name} ×${s.count}`;
+      if (s.type === "lesson_markdown") return `lessons ×${s.count}`;
+      if (s.type === "existing_word") return "in lexicon";
+      return s.type;
+    }).join("; ") || "—";
+  }
+
+  function renderInvItems() {
+    const body = $("#wiInvBody");
+    if (!currentItems.length) {
+      body.innerHTML = `<tr><td colspan="5" class="muted">No candidates. Press “Collect candidates”.</td></tr>`;
+      return;
+    }
+    const pillCls = { candidate: "grey", approved: "info", rejected: "bad", imported: "ok" };
+    body.innerHTML = currentItems.map((item) => {
+      const imp = item.import_details
+        ? (item.import_details.complete_for_class ? `<span class="pill ok">complete-for-class</span>`
+           : `<span class="pill warn">missing: ${esc((item.import_details.missing || []).join(", "))}</span>`)
+        : "—";
+      const actions = item.status === "imported" ? "—" : `
+        <button type="button" class="btn secondary" data-inv-status="approved" data-item="${item.id}" ${item.status === "approved" ? "disabled" : ""}>Approve</button>
+        <button type="button" class="btn ghost" data-inv-status="rejected" data-item="${item.id}" ${item.status === "rejected" ? "disabled" : ""}>Reject</button>`;
+      return `<tr>
+        <td><code>${esc(item.word_text)}</code></td>
+        <td class="small muted">${esc(sourceLabel(item.sources))}</td>
+        <td><span class="pill ${pillCls[item.status] || "grey"}">${esc(item.status)}</span></td>
+        <td>${imp}</td>
+        <td><div class="actions" style="margin-top:0">${actions}</div></td>
+      </tr>`;
+    }).join("");
+    body.querySelectorAll("[data-inv-status]").forEach((btn) =>
+      btn.addEventListener("click", () => setItemStatus(btn.dataset.item, btn.dataset.invStatus)));
+  }
+
+  async function setItemStatus(itemId, status) {
+    try {
+      await api(`/api/admin/word-ingestion/inventories/items/${itemId}/status`, {
+        method: "POST", body: JSON.stringify({ status }),
+      });
+      const item = currentItems.find((i) => i.id === itemId);
+      if (item) item.status = status;
+      renderInvItems();
+      updateInvButtons();
+      refreshInvStatusCounts();
+    } catch (e) { invMsg(e.message); }
+  }
+
+  function markCategoryChips(inventories) {
+    const pair = selectedPair();
+    if (!pair) return;
+    const closedSlugs = new Set(
+      inventories
+        .filter((i) => i.language_id === pair.target_language_id && i.native_language_id === pair.native_language_id && i.status === "closed")
+        .map((i) => i.category_slug)
+    );
+    document.querySelectorAll("#wiInvCats button").forEach((chip) => {
+      if (!chip.dataset.label) chip.dataset.label = chip.textContent.replace(/\s*✓$/, "").replace(/\s*⟳.*$/, "").trim();
+      const done = closedSlugs.has(chip.dataset.cat);
+      chip.classList.toggle("done", done);
+      chip.dataset.done = done ? "1" : "";
+    });
+    updateLightRunUI(); // chip text (✓ suffix + ⟳ count) composed there
+  }
+
+  async function refreshInvStatusCounts() {
+    try {
+      const data = await api("/api/admin/word-ingestion/inventories");
+      markCategoryChips(data.inventories);
+      const inv = data.inventories.find((i) => i.id === currentInventoryId);
+      if (inv) renderInvStatus({ category_slug: inv.category_slug, status: inv.status, counts: inv.counts });
+    } catch (e) { /* counts are cosmetic */ }
+  }
+
+  async function loadInventoryForSelection() {
+    const pair = selectedPair();
+    if (!pair) return;
+    try {
+      const data = await api("/api/admin/word-ingestion/inventories");
+      markCategoryChips(data.inventories);
+      const inv = data.inventories.find((i) =>
+        i.language_id === pair.target_language_id &&
+        i.native_language_id === pair.native_language_id &&
+        i.category_slug === selectedCategory());
+      if (!inv) {
+        currentInventoryId = null;
+        currentCategorySlug = selectedCategory();
+        currentItems = [];
+        renderInvStatus(null);
+        renderInvItems();
+        updateInvButtons();
+        updateLightRunUI();
+        return;
+      }
+      currentInventoryId = inv.id;
+      currentCategorySlug = inv.category_slug;
+      const itemsData = await api(`/api/admin/word-ingestion/inventories/${inv.id}/items`);
+      currentItems = itemsData.items;
+      renderInvStatus({ category_slug: inv.category_slug, status: inv.status, counts: inv.counts });
+      renderInvItems();
+      updateInvButtons();
+      updateLightRunUI();
+      $("#wiCloseInvBtn").textContent = inv.status === "closed" ? "Reopen inventory" : "Mark closed";
+    } catch (e) { invMsg(e.message); }
+  }
+
+  async function collectCandidates() {
+    if (lightRun) { invMsg(`Light pipeline running for ${lightRun.label} — wait for it to finish.`); return; }
+    const pair = selectedPair();
+    if (!pair) { invMsg("No language pair available."); return; }
+    invMsg("Collecting candidates…");
+    try {
+      const data = await api("/api/admin/word-ingestion/inventories/collect", {
+        method: "POST",
+        body: JSON.stringify({
+          language_id: pair.target_language_id,
+          native_language_id: pair.native_language_id,
+          category_slug: selectedCategory(),
+        }),
+      });
+      currentInventoryId = data.inventory_id;
+      currentCategorySlug = data.category_slug;
+      currentItems = data.items;
+      renderInvStatus({ category_slug: data.category_slug, status: data.status, counts: countBy(currentItems) });
+      renderInvItems();
+      invMsg(`${data.collected_unique} unique candidates (${data.items_created} new). Approve the real members, reject the rest.`);
+      updateInvButtons();
+      $("#wiCloseInvBtn").textContent = data.status === "closed" ? "Reopen inventory" : "Mark closed";
+    } catch (e) { invMsg(e.message); }
+  }
+
+  function countBy(items) {
+    const counts = {};
+    items.forEach((i) => { counts[i.status] = (counts[i.status] || 0) + 1; });
+    return counts;
+  }
+
+  function openLightModal() {
+    if (!currentInventoryId) { invMsg("Collect candidates first."); return; }
+    const approved = currentItems.filter((i) => i.status === "approved").length;
+    if (!approved) { invMsg("No approved items to import."); return; }
+    $("#wi-light-modal-text").textContent =
+      `Run the light pipeline for ${approved} approved item(s)? Words, translations, covering-rule assignments and forms will be created; gaps become queued word tasks.`;
+    const modal = $("#wi-light-modal-overlay");
+    modal.classList.add("show");
+    modal.setAttribute("aria-hidden", "false");
+    modal.querySelector("#wi-confirm-light").focus();
+  }
+
+  function closeLightModal() {
+    const modal = $("#wi-light-modal-overlay");
+    modal.classList.remove("show");
+    modal.setAttribute("aria-hidden", "true");
+  }
+
+  function setLightRunning(on) {
+    if (on && lightRun) {
+      $("#wiLightBar").style.width = "0%";
+      $("#wiLightText").textContent = `${lightRun.label}: starting (${lightRun.total} approved)…`;
+    }
+    updateInvButtons();
+    updateLightRunUI();
+  }
+
+  function onLightItem(payload) {
+    const { index, total, result } = payload;
+    if (lightRun) { lightRun.index = index; lightRun.total = total; }
+    if (lightRun && lightRun.inventoryId === currentInventoryId) {
+      const pct = total ? Math.round((index / total) * 100) : 100;
+      $("#wiLightBar").style.width = pct + "%";
+      const verdict = result.complete_for_class
+        ? "complete ✓"
+        : `missing: ${(result.missing || []).join(", ")}`;
+      $("#wiLightText").textContent = `${lightRun.label} — ${index} / ${total} — ${result.word_text}: ${verdict}`;
+      // Reflect this item immediately (server commits per item) — only on
+      // the tab that started the run; other tabs just show the banner.
+      const item = currentItems.find((i) => i.id === result.item_id);
+      if (item) {
+        item.status = "imported";
+        item.import_details = result;
+        renderInvItems();
+      }
+    }
+    updateLightRunUI();
+  }
+
+  async function runLight() {
+    closeLightModal();
+    if (lightRun) { invMsg(`Light pipeline already running for ${lightRun.label}.`); return; }
+    // Capture run context now: the admin may switch category tabs mid-run.
+    const runInventoryId = currentInventoryId;
+    const runSlug = currentCategorySlug || selectedCategory();
+    const runLabel = categoryLabel(runSlug);
+    const approvedCount = currentItems.filter((i) => i.status === "approved").length;
+    lightRun = { inventoryId: runInventoryId, slug: runSlug, label: runLabel, index: 0, total: approvedCount };
+    setLightRunning(true);
+    invMsg(`Running light pipeline for ${runLabel} (${approvedCount} approved)…`);
+    try {
+      const response = await fetch(`/api/admin/word-ingestion/inventories/${runInventoryId}/run-light/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `Request failed (${response.status})`);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let failure = null;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sep;
+        while ((sep = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          let event = "message";
+          let data = null;
+          block.split("\n").forEach((line) => {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            if (line.startsWith("data:")) { try { data = JSON.parse(line.slice(5).trim()); } catch (_) { /* partial line */ } }
+          });
+          if (!data) continue;
+          if (event === "item") onLightItem(data);
+          else if (event === "error") failure = new Error(data.detail || "Light pipeline failed");
+          else if (event === "done") {
+            invMsg(`${runLabel}: imported ${data.processed} — ${data.complete_for_class} complete-for-class, ${data.incomplete} queued with gaps.`);
+          }
+        }
+      }
+      if (failure) throw failure;
+    } catch (e) {
+      invMsg(`${runLabel}: stopped — ${e.message} Imported items are saved; rerun to continue with the rest.`);
+    } finally {
+      const viewingRun = currentInventoryId === runInventoryId;
+      lightRun = null;
+      updateInvButtons();
+      updateLightRunUI();
+      if (viewingRun) {
+        await collectRefreshItems();
+      } else {
+        await refreshInvStatusCounts();
+      }
+      loadSequence();
+    }
+  }
+
+  async function collectRefreshItems() {
+    const data = await api(`/api/admin/word-ingestion/inventories/${currentInventoryId}/items`);
+    currentItems = data.items;
+    renderInvItems();
+    updateInvButtons();
+  }
+
+  async function toggleClosed() {
+    if (!currentInventoryId) { invMsg("Collect candidates first."); return; }
+    const isClosed = $("#wiCloseInvBtn").textContent.includes("Reopen");
+    try {
+      const data = await api(`/api/admin/word-ingestion/inventories/${currentInventoryId}/close`, {
+        method: "POST", body: JSON.stringify({ closed: !isClosed }),
+      });
+      $("#wiCloseInvBtn").textContent = data.status === "closed" ? "Reopen inventory" : "Mark closed";
+      invMsg(data.status === "closed" ? "Inventory marked closed (exhaustive)." : "Inventory reopened.");
+      refreshInvStatusCounts();
+      loadSequence();
+    } catch (e) { invMsg(e.message); }
+  }
+
+  async function loadPairs() {
+    try {
+      const data = await api("/api/language-pairs");
+      const pairs = data.language_pairs || [];
+      $("#wiPairSelect").innerHTML = pairs.map((p) =>
+        `<option value="${esc(p.pair_id)}" data-pair='${esc(JSON.stringify({ target_language_id: p.target_language_id, native_language_id: p.native_language_id }))}'>${esc(p.target_name)} → ${esc(p.native_name)}</option>`
+      ).join("");
+      loadInventoryForSelection();
+    } catch (e) { invMsg(e.message); }
+  }
+
   function init() {
     const root = document.querySelector(".word-ingestion");
     if (!root || root.dataset.initialized) return;
@@ -199,8 +567,29 @@
         applyFilters();
       }));
     $("#wiSearch").addEventListener("input", applyFilters);
+    document.querySelectorAll("#wiInvCats button").forEach((chip) =>
+      chip.addEventListener("click", () => {
+        document.querySelectorAll("#wiInvCats button").forEach((c) => c.classList.remove("is-active"));
+        chip.classList.add("is-active");
+        loadInventoryForSelection();
+      }));
+    $("#wiPairSelect").addEventListener("change", loadInventoryForSelection);
+    $("#wiCollectBtn").addEventListener("click", collectCandidates);
+    $("#wiRunLightBtn").addEventListener("click", openLightModal);
+    $("#wiCloseInvBtn").addEventListener("click", toggleClosed);
+    const lightModal = $("#wi-light-modal-overlay");
+    lightModal.querySelectorAll("[data-wi-light-close]").forEach((button) =>
+      button.addEventListener("click", closeLightModal));
+    lightModal.addEventListener("click", (event) => {
+      if (event.target === lightModal) closeLightModal();
+    });
+    lightModal.querySelector("#wi-confirm-light").addEventListener("click", runLight);
+    lightModal.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && lightModal.classList.contains("show")) closeLightModal();
+    });
     loadSequence();
     loadTables();
+    loadPairs();
   }
 
   document.addEventListener("DOMContentLoaded", init);

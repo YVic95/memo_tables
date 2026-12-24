@@ -83,6 +83,46 @@ def test_run_streams_sse_stages(admin_client, db_session, language, monkeypatch)
     assert '"route": "full"' in response.text
 
 
+def test_run_light_stream_sse(admin_client, db_session, language, monkeypatch):
+    from models.word_categories import WordCategory
+
+    native = Language(code="en", name="English")
+    db_session.add(native)
+    db_session.add(WordCategory(name="Articles", slug="article"))
+    db_session.commit()
+    db_session.refresh(native)
+
+    collected = admin_client.post(
+        "/api/admin/word-ingestion/inventories/collect",
+        json={
+            "language_id": str(language.id),
+            "native_language_id": str(native.id),
+            "category_slug": "article",
+        },
+    )
+    inventory_id = collected.json()["inventory_id"]
+
+    def fake_run_light(db, inv_id, progress_cb=None):
+        progress_cb({"item_id": "x", "word_text": "el", "complete_for_class": True,
+                     "missing": []}, 1, 1)
+        return {"inventory_id": str(inv_id), "processed": 1,
+                "complete_for_class": 1, "incomplete": 0, "results": []}
+
+    monkeypatch.setattr(word_ingestion_router_module, "run_light_pipeline", fake_run_light)
+    monkeypatch.setattr(word_ingestion_router_module, "SessionLocal", lambda: db_session)
+
+    response = admin_client.post(
+        f"/api/admin/word-ingestion/inventories/{inventory_id}/run-light/stream",
+        json={},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "event: item" in response.text
+    assert '"word_text": "el"' in response.text
+    assert "event: done" in response.text
+    assert '"processed": 1' in response.text
+
+
 def test_tables_status_and_ensure(admin_client, db_session):
     status = admin_client.get("/api/admin/word-ingestion/tables/status")
     assert status.status_code == 200
@@ -141,6 +181,119 @@ def test_sequence_gate_blocks_proceed_without_ready_rules(admin_client, db_sessi
         json={"step_key": "table_creation"},
     )
     assert refused.status_code == 422
+
+
+def test_inventories_collect_close_flow(admin_client, db_session, language):
+    from models.word_categories import WordCategory
+
+    native = Language(code="en", name="English")
+    db_session.add(native)
+    db_session.add(WordCategory(name="Articles", slug="article"))
+    db_session.commit()
+    db_session.refresh(native)
+
+    collected = admin_client.post(
+        "/api/admin/word-ingestion/inventories/collect",
+        json={
+            "language_id": str(language.id),
+            "native_language_id": str(native.id),
+            "category_slug": "article",
+        },
+    )
+    assert collected.status_code == 200
+    inventory_id = collected.json()["inventory_id"]
+
+    items = admin_client.get(f"/api/admin/word-ingestion/inventories/{inventory_id}/items")
+    assert items.status_code == 200
+    # No blueprints/lessons in this DB: the curated es article seed remains.
+    assert {i["word_text"] for i in items.json()["items"]} == {
+        "el", "la", "los", "las", "un", "una", "unos", "unas", "lo",
+    }
+
+    closed = admin_client.post(
+        f"/api/admin/word-ingestion/inventories/{inventory_id}/close",
+        json={"closed": True},
+    )
+    assert closed.status_code == 200
+    assert closed.json()["status"] == "closed"
+    assert closed.json()["closed_by"] == "admin@example.com"
+
+    refused = admin_client.post(
+        f"/api/admin/word-ingestion/inventories/{inventory_id}/run-light", json={}
+    )
+    assert refused.status_code == 422
+
+    bad_cat = admin_client.post(
+        "/api/admin/word-ingestion/inventories/collect",
+        json={
+            "language_id": str(language.id),
+            "native_language_id": str(native.id),
+            "category_slug": "noun",
+        },
+    )
+    assert bad_cat.status_code == 422
+
+
+def test_step2_gate_blocks_empty_inventories(admin_client, db_session, language):
+    from models.word_categories import WordCategory
+
+    # Unlock step 2 manually (legacy override path) with NO inventories at all.
+    admin_client.post(
+        "/api/admin/word-ingestion/sequence/complete",
+        json={"step_key": "table_creation", "overridden": True},
+    )
+    steps = {s["step_key"]: s for s in admin_client.get("/api/admin/word-ingestion/sequence").json()["steps"]}
+    step2 = steps["closed_class_inventories"]
+    assert step2["unlocked"] is True
+    assert step2["can_proceed"] is False
+    assert "no closed inventory" in step2["blocking_reason"]
+
+    refused = admin_client.post(
+        "/api/admin/word-ingestion/sequence/complete",
+        json={"step_key": "closed_class_inventories"},
+    )
+    assert refused.status_code == 422
+
+    # Work categories one by one: closing just one of nine is NOT enough —
+    # the gate needs every light category closed for the pair (proper_noun
+    # is stub-class, unbounded, and never part of this gate).
+    native = Language(code="en", name="English")
+    db_session.add(native)
+    light_slugs = [
+        "article", "preposition", "pronoun", "determiner", "conjunction",
+        "interjection", "numeral", "composite", "particle",
+    ]
+    for slug in light_slugs:
+        db_session.add(WordCategory(name=slug.title(), slug=slug))
+    db_session.commit()
+    db_session.refresh(native)
+
+    def collect_and_close(slug):
+        collected = admin_client.post(
+            "/api/admin/word-ingestion/inventories/collect",
+            json={
+                "language_id": str(language.id),
+                "native_language_id": str(native.id),
+                "category_slug": slug,
+            },
+        ).json()
+        admin_client.post(
+            f"/api/admin/word-ingestion/inventories/{collected['inventory_id']}/close",
+            json={"closed": True},
+        )
+
+    collect_and_close("article")
+    steps = {s["step_key"]: s for s in admin_client.get("/api/admin/word-ingestion/sequence").json()["steps"]}
+    assert steps["closed_class_inventories"]["done"] is False
+    assert steps["closed_class_inventories"]["can_proceed"] is False
+    assert "1 of 9 categories closed" in steps["closed_class_inventories"]["blocking_reason"]
+
+    for slug in light_slugs[1:]:
+        collect_and_close(slug)
+    steps = {s["step_key"]: s for s in admin_client.get("/api/admin/word-ingestion/sequence").json()["steps"]}
+    assert steps["closed_class_inventories"]["done"] is True
+    assert steps["closed_class_inventories"]["status"] == "completed"
+    assert steps["open_class_words"]["unlocked"] is True
 
 
 def test_run_unknown_language_422(admin_client, db_session):

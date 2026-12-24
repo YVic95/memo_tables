@@ -47,6 +47,7 @@ from models.waiting_list_entries import WaitingListEntry
 from models.word_tasks import WordTask
 from models.word_ingestion_decisions import WordIngestionDecision
 from models.word_ingestion_sequence_steps import WordIngestionSequenceStep
+from models.closed_class_inventories import ClosedClassInventory, ClosedClassInventoryItem
 
 # Register a SQLite-compatible compilation for the PostgreSQL UUID type
 from sqlalchemy.dialects.sqlite.base import SQLiteTypeCompiler
