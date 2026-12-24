@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Integer, String
+from sqlalchemy import CheckConstraint, Integer, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database import Base
@@ -19,3 +19,6 @@ class AiSettings(Base):
     decision_model: Mapped[str] = mapped_column(
         String(255), nullable=False, default="perplexity/pplx-decider-v1.3:free"
     )
+    # Ordered fallback chain: first healthy model serves, failures (rate
+    # limits, capability errors) move to the next. decision_model is the head.
+    decision_models: Mapped[list] = mapped_column(JSON, nullable=False, default=list)

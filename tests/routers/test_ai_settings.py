@@ -44,9 +44,28 @@ def test_decision_model_settings_are_separate_and_persisted(db_session, monkeypa
     assert updated == {
         "provider": "openrouter",
         "model": "perplexity/decider-flash",
+        "models": ["perplexity/decider-flash"],
         "keyConfigured": True,
     }
     fetched = get_ai_settings({}, db_session)
     assert fetched["decisionModel"] == "perplexity/decider-flash"
+    assert fetched["decisionModels"] == ["perplexity/decider-flash"]
     assert fetched["provider"] == "openrouter"
     assert fetched["model"] == "anthropic/claude-haiku-5.5"
+
+
+def test_decision_model_chain_is_persisted_in_priority_order(db_session, monkeypatch):
+    monkeypatch.setenv("OPEN_ROUTER_KEY", "configured-openrouter-key")
+    updated = update_decision_model_settings(
+        DecisionModelSettingsUpdate(
+            provider="openrouter",
+            models=["perplexity/pplx-decider-v1.3:free", "typesafe/jev-1.16",
+                    "perplexity/pplx-decider-v1.3:free", " "],
+        ),
+        {},
+        db_session,
+    )
+    assert updated["model"] == "perplexity/pplx-decider-v1.3:free"
+    assert updated["models"] == ["perplexity/pplx-decider-v1.3:free", "typesafe/jev-1.16"]
+    fetched = get_ai_settings({}, db_session)
+    assert fetched["decisionModels"] == ["perplexity/pplx-decider-v1.3:free", "typesafe/jev-1.16"]

@@ -34,7 +34,9 @@ class AiSettingsUpdate(BaseModel):
 
 class DecisionModelSettingsUpdate(BaseModel):
     provider: Literal["openrouter"] = "openrouter"
-    model: str = Field(min_length=1, max_length=255, pattern=r".*\S.*")
+    # Either the legacy single `model`, or the ordered fallback chain `models`.
+    model: str = Field(default="", max_length=255)
+    models: list[str] | None = Field(default=None, max_length=50)
 
 
 class AiConnectionTest(BaseModel):
@@ -51,6 +53,7 @@ def _settings_row(db: Session) -> AiSettings:
             model=DEFAULTS["openrouter"]["model"],
             decision_provider="openrouter",
             decision_model=DEFAULT_DECISION_MODEL,
+            decision_models=[DEFAULT_DECISION_MODEL],
         )
         db.add(row)
         db.commit()
@@ -78,6 +81,7 @@ def get_ai_settings(_: Admin, db: DB, provider: Literal["opencode", "openrouter"
         "keyConfigured": bool(get_api_key(key_provider)),
         "decisionProvider": row.decision_provider,
         "decisionModel": row.decision_model,
+        "decisionModels": row.decision_models or [row.decision_model],
         "decisionKeyConfigured": bool(get_api_key(row.decision_provider)),
         "providers": [
             {"id": provider, "label": details["label"]}
@@ -101,13 +105,23 @@ def update_ai_settings(body: AiSettingsUpdate, _: Admin, db: DB):
 
 @router.put("/api/admin/ai-settings/decision-model")
 def update_decision_model_settings(body: DecisionModelSettingsUpdate, _: Admin, db: DB):
+    candidates = body.models if body.models is not None else [body.model]
+    chain: list[str] = []
+    for candidate in candidates:
+        cleaned = candidate.strip()
+        if cleaned and cleaned not in chain:
+            chain.append(cleaned)
+    if not chain:
+        raise HTTPException(status_code=422, detail="Select at least one decision model.")
     row = _settings_row(db)
     row.decision_provider = body.provider
-    row.decision_model = body.model.strip()
+    row.decision_models = chain
+    row.decision_model = chain[0]
     db.commit()
     return {
         "provider": row.decision_provider,
         "model": row.decision_model,
+        "models": row.decision_models,
         "keyConfigured": bool(get_api_key(row.decision_provider)),
     }
 
