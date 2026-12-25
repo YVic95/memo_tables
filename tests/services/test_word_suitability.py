@@ -293,3 +293,108 @@ class TestBatchedSuitability:
         done = events[-1][1]
         assert done["counts"] == {"accept": 1, "review": 0, "skip": 0}
         assert done["batch_total"] == 1
+
+
+def test_default_suitability_decider_disables_generative_judge(
+    db_session, language_es, word_category, grammar_rule, lesson, noun_template, monkeypatch
+):
+    import graphs.llm as llm_module
+
+    seen = {}
+
+    def fake_escalation(state, questions, **kwargs):
+        seen.update(kwargs)
+        return {
+            "answers": {
+                key: {
+                    "probability": 0.7,
+                    "label": True,
+                    "confident": False,
+                    "source_model": "fake",
+                    "tier": 1,
+                }
+                for key in questions
+            },
+            "escalation_trail": [],
+            "primary_model": "fake",
+        }
+
+    monkeypatch.setattr(llm_module, "decide_with_escalation", fake_escalation)
+    _link_step(db_session, grammar_rule, lesson, number=1, category_id=word_category.id)
+
+    from services.word_suitability import build_suitability_report
+
+    report = build_suitability_report(
+        db_session, "mesa", word_category_slug="noun",
+        language_id=language_es.id, log_decisions=False,
+    )
+    assert seen["use_generative_judge"] is False
+    # unsettled (0.7) with no judge => review band, not an accept
+    assert report["candidates"][0]["band"] == "review"
+
+
+class TestPatternExclusion:
+    def _setup(self, db_session, grammar_rule, lesson, word_category):
+        from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+
+        db_session.add(
+            GrammarRuleExerciseTemplate(
+                grammar_rule_id=grammar_rule.id,
+                template={
+                    "schema_version": 1,
+                    "learning_objective": "gender exceptions",
+                    "exercise_blueprints": [
+                        {
+                            "kind": "table",
+                            "priority": "high",
+                            "word_types": ["noun"],
+                            "word_subtypes": ["gender_exception"],
+                            "rationale": "exception table",
+                            "blueprint": "el problema / la mano",
+                            "sources": [],
+                            "example": {},
+                            "annotations": [],
+                            "image_hints": [],
+                        }
+                    ],
+                },
+            )
+        )
+        db_session.commit()
+        _link_step(db_session, grammar_rule, lesson, number=1, category_id=word_category.id)
+
+    def _report(self, db_session, language_es, word_tags):
+        from services.word_suitability import build_suitability_report
+
+        return build_suitability_report(
+            db_session, "mesa", word_category_slug="noun",
+            language_id=language_es.id, decider=fake_decider({}),
+            log_decisions=False, word_tags=word_tags,
+        )
+
+    def test_mismatched_subtypes_excluded_without_decider(
+        self, db_session, language_es, word_category, grammar_rule, lesson
+    ):
+        self._setup(db_session, grammar_rule, lesson, word_category)
+        report = self._report(db_session, language_es, ["regular"])
+        assert report["candidates"] == []
+        assert len(report["excluded_pattern"]) == 1
+        entry = report["excluded_pattern"][0]
+        assert entry["word_subtypes"] == ["gender_exception"]
+        assert entry["word_tags"] == ["regular"]
+
+    def test_matching_subtypes_proceed(
+        self, db_session, language_es, word_category, grammar_rule, lesson
+    ):
+        self._setup(db_session, grammar_rule, lesson, word_category)
+        report = self._report(db_session, language_es, ["gender_exception"])
+        assert len(report["candidates"]) == 1
+        assert report["excluded_pattern"] == []
+
+    def test_unknown_word_tags_fail_open(
+        self, db_session, language_es, word_category, grammar_rule, lesson
+    ):
+        self._setup(db_session, grammar_rule, lesson, word_category)
+        report = self._report(db_session, language_es, None)
+        assert len(report["candidates"]) == 1
+        assert report["excluded_pattern"] == []

@@ -22,6 +22,30 @@ WordType = Literal[
     "pronoun", "verb",
 ]
 SUPPORTED_WORD_TYPES = get_args(WordType)
+# Finer morphological/semantic subtypes within an open-class word type,
+# used to deterministic-filter suitability candidates (plan: word pattern
+# routing). Empty word_subtypes on a blueprint = generic (any word of the
+# word_types applies). Tags are per-category in meaning where noted.
+WordSubtype = Literal[
+    # verbs
+    "regular", "stem_e_ie", "stem_o_ue", "stem_e_i", "irregular_yo",
+    "double_irregular", "irregular_future", "irregular_preterite",
+    "irregular_participle", "suppletive", "defective",
+    # nouns
+    "gender_exception", "meaning_by_gender", "plural_es",
+    "plural_invariable", "uncountable", "compound",
+    # adjectives
+    "invariable_gender", "apocopated", "irregular_comparative",
+    # adverbs
+    "mente_derived", "irregular_suppletive", "time", "place",
+    "frequency", "manner", "degree",
+]
+SUPPORTED_WORD_SUBTYPES = get_args(WordSubtype)
+WORD_SUBTYPES_DESCRIPTION = (
+    "Optional finer subtypes (within word_types) this blueprint applies to, "
+    "e.g. stem_o_ue for o->ue stem-changing verbs. Empty = generic: applies "
+    "to any word of the listed word types. Slugs only; admin-editable."
+)
 WORD_TYPES_DESCRIPTION = (
     "Word categories (word types) this exercise template applies to. A future word/sentence "
     "generator should show this template when a word, or a sentence containing a word, is "
@@ -424,6 +448,7 @@ class ExerciseBlueprint(StrictModel):
     kind: ExerciseKind
     priority: Priority
     word_types: list[WordType] = Field(default_factory=list, description=WORD_TYPES_DESCRIPTION)
+    word_subtypes: list[WordSubtype] = Field(default_factory=list, description=WORD_SUBTYPES_DESCRIPTION)
     rationale: str = Field(min_length=1, description="1-2 short sentences a 10-year-old can understand: why this exercise helps; everyday words, no jargon")
     blueprint: str = Field(min_length=1, description="1-2 short sentences a 10-year-old can understand: what the learner sees and does; everyday words, no jargon")
     sources: list[str] = Field(default_factory=list)
@@ -745,6 +770,8 @@ class ExerciseBlueprint(StrictModel):
     def validate_example_and_images(self):
         if len(self.word_types) != len(set(self.word_types)):
             raise ValueError("Word types must be unique")
+        if len(self.word_subtypes) != len(set(self.word_subtypes)):
+            raise ValueError("Word subtypes must be unique")
         table_kinds = {"table", "wordTransformation", "sentenceTransformation", "variantSelection"}
         if self.kind in table_kinds and not isinstance(self.example.get("table"), dict):
             raise ValueError(f"{self.kind} examples must contain a table object")
@@ -881,6 +908,7 @@ class ExerciseTypeCandidate(StrictModel):
     kind: ExerciseKind
     priority: Priority
     word_types: list[WordType] = Field(default_factory=list, description=WORD_TYPES_DESCRIPTION + " Recommend the word types the admin should accept for this exercise.")
+    word_subtypes: list[WordSubtype] = Field(default_factory=list, description=WORD_SUBTYPES_DESCRIPTION + " Recommend subtypes only where the lesson teaches a specific pattern.")
     rationale: str = Field(min_length=1, description="1-2 short sentences a 10-year-old can understand: why this exercise helps; everyday words, no jargon")
     blueprint: str = Field(min_length=1, description="1-2 short sentences a 10-year-old can understand: what the learner sees and does; everyday words, no jargon")
     sources: list[str]
@@ -889,6 +917,7 @@ class ExerciseTypeCandidate(StrictModel):
 class ExcludedExerciseType(StrictModel):
     kind: ExerciseKind
     word_types: list[WordType] = Field(default_factory=list, description="Recommended word types if the admin overrides this exclusion and generates the kind anyway")
+    word_subtypes: list[WordSubtype] = Field(default_factory=list, description=WORD_SUBTYPES_DESCRIPTION)
     rationale: str = Field(min_length=1, description="One or two short sentences a 10-year-old can understand explaining why this type does not fit; everyday words, no jargon")
 
 

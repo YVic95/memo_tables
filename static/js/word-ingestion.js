@@ -636,6 +636,7 @@
     });
     if (s.blocked_no_step && s.blocked_no_step.length) html += `<p class="small muted">${s.blocked_no_step.length} blueprint(s) blocked — rule has no linked lesson step.</p>`;
     if (s.excluded_unclassified && s.excluded_unclassified.length) html += `<p class="small muted">${s.excluded_unclassified.length} blueprint(s) excluded — word_types not yet classified.</p>`;
+    if (s.excluded_pattern && s.excluded_pattern.length) html += `<p class="small muted">${s.excluded_pattern.length} blueprint(s) excluded — pattern mismatch (word subtypes don’t match this blueprint’s requirement).</p>`;
     return html + `</div>`;
   }
 
@@ -686,7 +687,7 @@
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      const stages = { lookup: "", classification: "", suitability: "" };
+      const stages = { lookup: "", classification: "", pattern: "", suitability: "" };
       const suitPartialCandidates = [];
       const paintSuitabilityPartial = (b) => {
         suitPartialCandidates.push(...(b.candidates || []));
@@ -701,7 +702,7 @@
         paint();
       };
       const paint = () => {
-        $("#wiWordStages").innerHTML = stages.lookup + stages.classification + stages.suitability || `<div class="wi-stage"><h3>Running…</h3></div>`;
+        $("#wiWordStages").innerHTML = stages.lookup + stages.classification + stages.pattern + stages.suitability || `<div class="wi-stage"><h3>Running…</h3></div>`;
       };
       for (;;) {
         const { done, value } = await reader.read();
@@ -719,6 +720,11 @@
           if (!data) continue;
           if (event === "stage_complete" && data.lookup) { stages.lookup = renderLookupStage(data.lookup); paint(); }
           if (event === "stage_complete" && data.classification) { stages.classification = renderClassifyStage(data.classification); paint(); }
+          if (event === "word_pattern" && data.word_pattern) {
+            const wp = data.word_pattern;
+            stages.pattern = `<div class="wi-stage"><h3>Word pattern <span class="pill info">${esc(wp.pattern || "—")}</span> <span class="pill grey">${esc(wp.source || "")}</span></h3><p class="small">${esc(wp.facts)}</p></div>`;
+            paint();
+          }
           if (event === "stage_start" && data.stage === "suitability" && !stages.suitability) {
             stages.suitability = `<div class="wi-stage"><h3>3 · Suitability report</h3><p class="small muted" role="status">⟳ Resolving rules one by one…</p></div>`;
             paint();
@@ -782,6 +788,7 @@
       sense_hint: (done.lookup && done.lookup.sense_hint) || payloadBase.sense_hint || "",
       translation: $("#wiConfirmTranslation").value.trim() || null,
       task_id: q ? q.task_id : null,
+      word_pattern: done.word_pattern || null,
     };
     const btn = $("#wiConfirmBtn");
     btn.disabled = true;

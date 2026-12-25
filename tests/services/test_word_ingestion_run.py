@@ -131,6 +131,16 @@ class TestRunEvents:
         )
         db_session.commit()
 
+        suitability_states = []
+        base_decider = fake_decider(
+            {"is_noun": 0.93, "in_target_language": 0.97, "cand_000": 0.95}
+        )
+
+        def recording_decider(state, questions):
+            if any(k.startswith("cand_") for k in questions):
+                suitability_states.append(state)
+            return base_decider(state, questions)
+
         events = _events(
             db_session,
             {
@@ -139,9 +149,11 @@ class TestRunEvents:
                 "native_language_id": language_en.id,
             },
             lemmatize=lambda text: text,
-            decider=fake_decider(
-                {"is_noun": 0.93, "in_target_language": 0.97, "cand_000": 0.95}
-            ),
+            decider=recording_decider,
+            pattern_extractor=lambda word, slug: {
+                "pattern": "gendered",
+                "facts": "regular feminine noun ending -a (la mesa, las mesas)",
+            },
         )
         done = events[-1]
         assert done[0] == "done"
@@ -149,8 +161,12 @@ class TestRunEvents:
         assert done[1]["category_slug"] == "noun"
         assert done[1]["suitability"]["counts"] == {"accept": 1, "review": 0, "skip": 0}
         stage_names = [d.get("stage") for name, d in events if name != "done"]
-        # lookup x2, classify x2, suitability start, one streamed batch, suitability complete
-        assert stage_names == ["lookup", "lookup", "classify", "classify", "suitability", "suitability", "suitability"]
+        # lookup x2, classify x2, pattern, suitability start, one streamed batch, suitability complete
+        assert stage_names == ["lookup", "lookup", "classify", "classify", "pattern", "suitability", "suitability", "suitability"]
+        assert done[1]["word_pattern"]["pattern"] == "gendered"
+        # new word + known native language => translatable => true, never false
+        assert suitability_states[0]["properties"]["has_translation"] is True
+        assert suitability_states[0]["properties"]["word_pattern"]
         batches = [d["batch"] for name, d in events if name == "suitability_batch"]
         assert len(batches) == 1
         assert batches[0]["resolved"] == 1 and batches[0]["total"] == 1

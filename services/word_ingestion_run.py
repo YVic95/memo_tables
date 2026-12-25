@@ -25,6 +25,7 @@ from services.word_lookup import (
     resolve_typed_word,
 )
 from services.word_suitability import iter_suitability_batches
+from services.word_pattern import derive_word_pattern
 
 
 def _category_slug(db: Session, category_id: uuid.UUID | None) -> str | None:
@@ -52,6 +53,7 @@ def run_word_ingestion_events(
     lemmatize: Callable[[str], str | None] | None = None,
     decider=None,
     log_decisions: bool = True,
+    pattern_extractor=None,
 ) -> Iterator[tuple[str, dict]]:
     """Yield (event_name, data) stages. Terminal events: `done` or `error`.
 
@@ -174,6 +176,22 @@ def run_word_ingestion_events(
             }
             return
 
+        # Word-pattern property (experiment-validated): explicit morphology
+        # in the suitability state. Stored patterns on existing words are
+        # reused; new words get one generative extraction. Fail-open.
+        word_pattern = derive_word_pattern(
+            db,
+            lemma_text,
+            category_slug=slug,
+            language_id=request["language_id"],
+            base_word=lookup.base_word,
+            extractor=pattern_extractor,
+            gloss=request.get("gloss"),
+            context_sentence=request.get("context_sentence"),
+        )
+        if word_pattern:
+            yield "word_pattern", {"stage": "pattern", "word_pattern": word_pattern}
+
         stage = "suitability"
         yield "stage_start", {"stage": stage}
         properties: dict = {}
@@ -183,6 +201,15 @@ def run_word_ingestion_events(
             properties["gloss"] = request["gloss"]
         if request.get("translation_present") is not None:
             properties["has_translation"] = bool(request["translation_present"])
+        elif request.get("native_language_id"):
+            # Translatable: a missing stored translation is generated at
+            # confirm time, so tell the decider the truth — a translation
+            # exists or can be produced (the false criterion's wording).
+            # Saying false here misguides it into hard-skipping every
+            # translation kind for brand-new words (comer regression).
+            properties["has_translation"] = True
+        if word_pattern:
+            properties["word_pattern"] = word_pattern["facts"]
         suitability = None
         for batch_event, batch_payload in iter_suitability_batches(
             db,
@@ -193,6 +220,11 @@ def run_word_ingestion_events(
             base_word=lookup.base_word,
             decider=decider,
             log_decisions=log_decisions,
+            # Empty tags (legacy stored pattern) => None => fail-open:
+            # unknown subtypes must never exclude tagged blueprints.
+            word_tags=(
+                (list(word_pattern.get("tags") or []) or None) if word_pattern else None
+            ),
         ):
             if batch_event == "batch":
                 # Per-rule chunk resolved — stream it so the UI renders
@@ -210,6 +242,7 @@ def run_word_ingestion_events(
             "category_slug": slug,
             "lookup": lookup_data,
             "classification": classification,
+            "word_pattern": word_pattern,
             "suitability": suitability,
             "message": "Suitability report complete (no generation in Phase 2).",
         }

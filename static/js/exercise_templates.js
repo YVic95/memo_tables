@@ -78,10 +78,33 @@
             return options;
         };
         const wordTypeName = (slug) => wordTypeOptions().find((item) => item.slug === slug)?.name || slug;
+        const wordSubtypeGroups = {
+            verb: [["regular", "Regular"], ["stem_e_ie", "e→ie stem-changing"], ["stem_o_ue", "o→ue stem-changing"], ["stem_e_i", "e→i stem-changing"], ["irregular_yo", "Irregular yo"], ["double_irregular", "Double irregularity"], ["irregular_future", "Irregular future stem"], ["irregular_preterite", "Irregular preterite stem"], ["irregular_participle", "Irregular participle"], ["suppletive", "Suppletive (ser/ir)"], ["defective", "Defective"]],
+            noun: [["regular", "Regular"], ["gender_exception", "Gender exception"], ["meaning_by_gender", "Meaning by gender"], ["plural_es", "Plural in -es"], ["plural_invariable", "Invariable plural"], ["uncountable", "Uncountable"], ["compound", "Compound"]],
+            adjective: [["regular", "Regular"], ["invariable_gender", "Invariable gender"], ["apocopated", "Apocopated (short form)"], ["irregular_comparative", "Irregular comparative"]],
+            adverb: [["mente_derived", "-mente derived"], ["irregular_suppletive", "Irregular (bien/mal)"], ["time", "Time"], ["place", "Place"], ["frequency", "Frequency"], ["manner", "Manner"], ["degree", "Degree/quantity"]],
+        };
+        const wordSubtypeLabel = (slug) => Object.values(wordSubtypeGroups).flat().find(([value]) => value === slug)?.[1] || slug;
+        const allowedSubtypesForTypes = (types) => {
+            const list = (types && types.length ? types : Object.keys(wordSubtypeGroups))
+                .flatMap((type) => wordSubtypeGroups[type] || []);
+            return [...new Map(list.map(([slug, name]) => [slug, name])).entries()].map(([slug, name]) => ({ slug, name }));
+        };
         const renderWordTypePicker = (kind, selected = []) => {
             const selectedSet = new Set(selected || []);
             const summary = selectedSet.size ? [...selectedSet].map(wordTypeName).join(", ") : "None";
             return `<details class="exercise-word-types-picker" data-word-type-picker="${esc(kind)}"${openWordTypePickers.has(kind) ? " open" : ""} title="Word types decide which future word or sentence exercises this template should be shown for."><summary><span class="exercise-word-types-label">Word types:</span> <strong>${esc(summary)}</strong></summary><div class="exercise-word-type-options">${wordTypeOptions().map(({ slug, name }) => `<label><input type="checkbox" data-word-type-kind="${esc(kind)}" value="${esc(slug)}" ${selectedSet.has(slug) ? "checked" : ""}> ${esc(name)}</label>`).join("")}</div></details>`;
+        };
+
+        const openWordSubtypePickers = new Set();
+        const renderWordSubtypePicker = (kind, selected = [], selectedTypes = []) => {
+            const selectedSet = new Set(selected || []);
+            const summary = selectedSet.size ? [...selectedSet].map(wordSubtypeLabel).join(", ") : "Any (generic)";
+            const options = allowedSubtypesForTypes(selectedTypes);
+            const optionsHtml = options.length
+                ? options.map(({ slug, name }) => `<label><input type="checkbox" data-word-subtype-kind="${esc(kind)}" value="${esc(slug)}" ${selectedSet.has(slug) ? "checked" : ""}> ${esc(name)}</label>`).join("")
+                : `<span class="exercise-word-type-options-hint">No subtypes for the selected word types — subtypes apply to noun, verb, adjective and adverb.</span>`;
+            return `<details class="exercise-word-types-picker" data-word-subtype-picker="${esc(kind)}"${openWordSubtypePickers.has(kind) ? " open" : ""} title="Word subtypes narrow this template to words with a specific pattern (e.g. o→ue stem-changing verbs). Empty means any word of the selected types."><summary><span class="exercise-word-types-label">Subtypes:</span> <strong>${esc(summary)}</strong></summary><div class="exercise-word-type-options">${optionsHtml}</div></details>`;
         };
 
         const ruleMatchesFilters = (rule, ignoreSearch = false) => {
@@ -295,6 +318,7 @@
                 kind,
                 priority: getBlueprintForKind(kind).priority,
                 word_types: getBlueprintForKind(kind).word_types || [],
+                word_subtypes: getBlueprintForKind(kind).word_subtypes || [],
                 rationale: getBlueprintForKind(kind).rationale,
                 blueprint: getBlueprintForKind(kind).blueprint,
                 sources: getBlueprintForKind(kind).sources || [],
@@ -312,6 +336,7 @@
                 <header class="exercise-blueprint-header"><div><button type="button" class="exercise-card-toggle" data-toggle-card="${esc(kind)}" aria-expanded="${!isCollapsed}"><i class="fa-solid ${isCollapsed ? "fa-chevron-right" : "fa-chevron-down"}" aria-hidden="true"></i><h3>${esc(mixedLabelFor(display) || labelFor(kind))}</h3></button><span class="${isSaved && !hasDraft ? "exercise-saved-label" : "exercise-proposed-label"}">${isSaved && !hasDraft ? "Approved template" : isSaved ? "Unapproved revision" : hasDraft ? "Generated proposal" : "Type proposal · no JSON yet"}</span></div>
                     <label class="exercise-priority-control">Priority<select data-priority-kind="${esc(kind)}"><option value="high" ${display.priority === "high" ? "selected" : ""}>High</option><option value="medium" ${display.priority === "medium" ? "selected" : ""}>Medium</option><option value="low" ${display.priority === "low" ? "selected" : ""}>Low</option></select></label>
                     ${renderWordTypePicker(kind, display.word_types || [])}
+                    ${renderWordSubtypePicker(kind, display.word_subtypes || [], display.word_types || [])}
                     ${isSaved ? `<button type="button" class="exercise-delete-button" data-delete-saved="${esc(kind)}">Delete</button>` : `<button type="button" class="exercise-delete-button" data-remove-proposal="${esc(kind)}">Remove proposal</button>`}
                 </header>
                 <div class="exercise-blueprint-body"${isCollapsed ? " hidden" : ""}>
@@ -340,6 +365,7 @@
                 <header><div><h4>${esc(labelFor(item.kind))}</h4><span>Not recommended for this rule</span></div>
                     <label class="exercise-priority-control">Priority<select data-override-priority="${esc(item.kind)}"><option value="high" ${priority === "high" ? "selected" : ""}>High</option><option value="medium" ${priority === "medium" ? "selected" : ""}>Medium</option><option value="low" ${priority === "low" ? "selected" : ""}>Low</option></select></label>
                     ${renderWordTypePicker(item.kind, item.word_types || [])}
+                    ${renderWordSubtypePicker(item.kind, item.word_subtypes || [], item.word_types || [])}
                 </header>
                 <p>${esc(item.rationale)}</p>
                 <label class="exercise-improvement-label" for="exercise-override-${esc(item.kind)}">Why do you still want this exercise type?</label>
@@ -395,7 +421,7 @@
                 savedDocument = data.saved?.template ? clone(data.saved.template) : null;
                 planObjective = ""; planMessage = ""; planRequest = ""; planCandidates = []; planExcluded = []; planWarnings = [];
                 drafts.clear(); improvementRequests.clear(); assistantMessages.clear(); generationNotes.clear();
-                overrideReasons.clear(); overridePriorities.clear(); cardOpenState.clear(); openWordTypePickers.clear();
+                overrideReasons.clear(); overridePriorities.clear(); cardOpenState.clear(); openWordTypePickers.clear(); openWordSubtypePickers.clear();
                 renderLessonList(); renderDetail(); showStatus("");
             } catch (error) { showStatus(error.message, true); }
         };
@@ -439,16 +465,43 @@
             renderDetail();
         };
 
+        const pruneSubtypesForTypes = (subtypes, types) => {
+            const allowed = new Set(allowedSubtypesForTypes(types).map((option) => option.slug));
+            return (subtypes || []).filter((slug) => allowed.has(slug));
+        };
+
         const renderWordTypesChange = (kind, values) => {
             const unique = [...new Set(values)];
             const candidate = planCandidates.find((item) => item.kind === kind);
-            if (candidate) candidate.word_types = [...unique];
+            if (candidate) {
+                candidate.word_types = [...unique];
+                candidate.word_subtypes = pruneSubtypesForTypes(candidate.word_subtypes, unique);
+            }
             const excluded = planExcluded.find((item) => item.kind === kind);
-            if (excluded) excluded.word_types = [...unique];
+            if (excluded) {
+                excluded.word_types = [...unique];
+                excluded.word_subtypes = pruneSubtypesForTypes(excluded.word_subtypes, unique);
+            }
             const blueprint = getBlueprintForKind(kind);
             if (blueprint) {
                 const edited = clone(blueprint);
                 edited.word_types = [...unique];
+                edited.word_subtypes = pruneSubtypesForTypes(edited.word_subtypes, unique);
+                drafts.set(kind, edited);
+            }
+            renderDetail();
+        };
+
+        const renderWordSubtypesChange = (kind, values) => {
+            const unique = [...new Set(values)];
+            const candidate = planCandidates.find((item) => item.kind === kind);
+            if (candidate) candidate.word_subtypes = [...unique];
+            const excluded = planExcluded.find((item) => item.kind === kind);
+            if (excluded) excluded.word_subtypes = [...unique];
+            const blueprint = getBlueprintForKind(kind);
+            if (blueprint) {
+                const edited = clone(blueprint);
+                edited.word_subtypes = [...unique];
                 drafts.set(kind, edited);
             }
             renderDetail();
@@ -634,6 +687,7 @@
                     kind,
                     priority,
                     word_types: [...(excluded.word_types || [])],
+                    word_subtypes: [...(excluded.word_subtypes || [])],
                     rationale: excluded.rationale,
                     blueprint: `Admin override: create this exercise because ${reason}`,
                     sources: [],
@@ -686,6 +740,12 @@
         });
 
         app.addEventListener("toggle", (event) => {
+            const subtypePicker = event.target?.closest?.("[data-word-subtype-picker]");
+            if (subtypePicker) {
+                if (subtypePicker.open) openWordSubtypePickers.add(subtypePicker.dataset.wordSubtypePicker);
+                else openWordSubtypePickers.delete(subtypePicker.dataset.wordSubtypePicker);
+                return;
+            }
             const picker = event.target?.closest?.("[data-word-type-picker]");
             if (!picker) return;
             if (picker.open) openWordTypePickers.add(picker.dataset.wordTypePicker);
@@ -697,6 +757,15 @@
             if (priority) { renderPriorityChange(priority.dataset.priorityKind, priority.value); return; }
             const overridePriority = event.target.closest("[data-override-priority]");
             if (overridePriority) { overridePriorities.set(overridePriority.dataset.overridePriority, overridePriority.value); return; }
+            const wordSubtypeCheckbox = event.target.closest("[data-word-subtype-kind]");
+            if (wordSubtypeCheckbox) {
+                const kind = wordSubtypeCheckbox.dataset.wordSubtypeKind;
+                const card = wordSubtypeCheckbox.closest("[data-blueprint-card], .exercise-excluded-card");
+                const values = [...(card?.querySelectorAll("[data-word-subtype-kind]") || [])].filter((input) => input.checked).map((input) => input.value);
+                openWordSubtypePickers.add(kind);
+                renderWordSubtypesChange(kind, values);
+                return;
+            }
             const wordTypeCheckbox = event.target.closest("[data-word-type-kind]");
             if (wordTypeCheckbox) {
                 const kind = wordTypeCheckbox.dataset.wordTypeKind;

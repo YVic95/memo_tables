@@ -445,6 +445,16 @@ def test_word_types_validate_supported_categories_and_uniqueness():
     with pytest.raises(ValidationError, match="unique"):
         ExerciseBlueprint.model_validate({**blueprint.model_dump(mode="json"), "word_types": ["noun", "noun"]})
 
+    subtype_blueprint = ExerciseBlueprint.model_validate({
+        **blueprint.model_dump(mode="json"),
+        "word_subtypes": ["stem_o_ue", "irregular_yo"],
+    })
+    assert subtype_blueprint.word_subtypes == ["stem_o_ue", "irregular_yo"]
+    with pytest.raises(ValidationError):
+        ExerciseBlueprint.model_validate({**blueprint.model_dump(mode="json"), "word_subtypes": ["not-a-subtype"]})
+    with pytest.raises(ValidationError, match="unique"):
+        ExerciseBlueprint.model_validate({**blueprint.model_dump(mode="json"), "word_subtypes": ["regular", "regular"]})
+
 
 def _generated_with_annotations(kind, example, annotations):
     output = _generated(kind=kind, example=example)

@@ -362,6 +362,7 @@ def generate_blueprint(
                     "kind": kind,
                     "priority": body.candidate.priority,
                     "word_types": list(dict.fromkeys(body.candidate.word_types)),
+                    "word_subtypes": list(dict.fromkeys(body.candidate.word_subtypes or [])),
                     "rationale": body.candidate.rationale,
                     "blueprint": body.candidate.blueprint,
                     "sources": body.candidate.sources,
@@ -405,6 +406,7 @@ def generate_blueprint(
         # Priority and word types are admin-editable; AI edits must not override the chosen values.
         blueprint.priority = body.candidate.priority
         blueprint.word_types = list(dict.fromkeys(body.candidate.word_types))
+        blueprint.word_subtypes = list(dict.fromkeys(body.candidate.word_subtypes or []))
     except (ValidationError, ValueError) as validation_error:
         try:
             shape_issue = None
@@ -432,6 +434,7 @@ def generate_blueprint(
                 raise ValueError("Agent returned a different exercise kind")
             blueprint.priority = body.candidate.priority
             blueprint.word_types = list(dict.fromkeys(body.candidate.word_types))
+            blueprint.word_subtypes = list(dict.fromkeys(body.candidate.word_subtypes or []))
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Exercise blueprint generation failed validation: {exc}") from exc
     return {

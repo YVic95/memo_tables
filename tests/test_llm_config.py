@@ -178,7 +178,7 @@ def test_decide_parses_batched_noul_and_defaults_to_saved_model(monkeypatch):
         {"word": "casa"},
         {"is_noun": {"type": "noul", "instructions": "Is casa a noun?"},
          "is_verb": {"type": "noul", "instructions": "Is casa a verb?"}},
-        min_interval_s=0, backoff_base_s=0,
+        backoff_base_s=0,
     )
 
     assert result["answers"]["is_noun"]["probability"] == 0.998
@@ -197,7 +197,7 @@ def test_decide_falls_back_to_next_model_on_429_without_waiting(monkeypatch):
 
     result = llm_module.decide(
         "state", {"is_noun": {"type": "noul", "instructions": "?"}},
-        min_interval_s=0, backoff_base_s=0,
+        backoff_base_s=0,
     )
 
     assert result["answers"]["is_noun"]["probability"] == 0.9
@@ -217,7 +217,7 @@ def test_decide_second_round_retries_chain_after_all_models_fail(monkeypatch):
 
     result = llm_module.decide(
         "state", {"is_noun": {"type": "noul", "instructions": "?"}},
-        rounds=2, min_interval_s=0, backoff_base_s=0,
+        rounds=2, backoff_base_s=0,
     )
 
     assert result["answers"]["is_noun"]["probability"] == 0.7
@@ -234,7 +234,7 @@ def test_decide_exhausts_chain_on_persistent_429(monkeypatch):
     try:
         llm_module.decide(
             "state", {"q": {"type": "noul", "instructions": "?"}},
-            min_interval_s=0, backoff_base_s=0,
+            backoff_base_s=0,
         )
         raise AssertionError("expected DecisionError")
     except llm_module.DecisionError as exc:
@@ -251,7 +251,7 @@ def test_decide_moves_to_next_model_on_400_capability_error(monkeypatch):
 
     result = llm_module.decide(
         "state", {"q": {"type": "choice", "instructions": "?"}},
-        min_interval_s=0, backoff_base_s=0,
+        backoff_base_s=0,
     )
 
     assert result["requested_model"] == "model-b/paid"
@@ -270,7 +270,7 @@ def test_decide_parses_choice_probabilities(monkeypatch):
 
     result = llm_module.decide(
         "state", {"category": {"type": "choice", "instructions": "?"}},
-        min_interval_s=0, backoff_base_s=0,
+        backoff_base_s=0,
     )
 
     answer = result["answers"]["category"]
@@ -289,7 +289,7 @@ def test_decide_refusal_normalizes_to_missing_probability(monkeypatch):
 
     result = llm_module.decide(
         "state", {"q": {"type": "noul", "instructions": "?"}},
-        min_interval_s=0, backoff_base_s=0,
+        backoff_base_s=0,
     )
 
     assert result["answers"]["q"]["probability"] is None

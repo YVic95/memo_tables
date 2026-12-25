@@ -146,6 +146,7 @@ def _collect_inputs(
     properties: dict | None = None,
     base_word: BaseWord | None = None,
     candidate_slugs: set[str] | None = None,
+    word_tags: list[str] | None = None,
 ) -> dict:
     """Category/properties/rules/candidates for a suitability report.
 
@@ -184,6 +185,7 @@ def _collect_inputs(
 
     candidates: list[dict] = []
     excluded_unclassified: list[dict] = []
+    excluded_pattern: list[dict] = []
     blocked_no_step: list[dict] = []
     rules_without_template: list[dict] = []
 
@@ -209,6 +211,22 @@ def _collect_inputs(
                 continue
             if word_category_slug not in word_types:
                 continue
+            subtypes = blueprint.get("word_subtypes") or []
+            if subtypes and word_tags is not None and not (set(subtypes) & set(word_tags)):
+                # Deterministic pattern routing: the word's subtypes are
+                # known and none matches this blueprint's requirement, so
+                # it never reaches the decider. Fail-open when word_tags
+                # is None (unknown pattern => judge everything as before).
+                excluded_pattern.append({
+                    **entry,
+                    "word_subtypes": subtypes,
+                    "word_tags": list(word_tags),
+                    "reason": (
+                        f"word subtypes {sorted(word_tags)} do not match "
+                        f"required subtypes {subtypes} for this blueprint"
+                    ),
+                })
+                continue
             if not steps:
                 blocked_no_step.append(
                     {**entry, "reason": "rule has no linked lesson step (scenario_step_id is NOT NULL)"}
@@ -232,6 +250,7 @@ def _collect_inputs(
         "rules": rules,
         "candidates": candidates,
         "excluded_unclassified": excluded_unclassified,
+        "excluded_pattern": excluded_pattern,
         "blocked_no_step": blocked_no_step,
         "rules_without_template": rules_without_template,
     }
@@ -374,6 +393,7 @@ def iter_suitability_batches(
     decider=None,
     log_decisions: bool = True,
     batch_size: int = DEFAULT_BATCH_SIZE,
+    word_tags: list[str] | None = None,
 ):
     """Yield ("batch", payload) per resolved chunk, then ("done", report).
 
@@ -381,7 +401,16 @@ def iter_suitability_batches(
     SSE consumers can render rules appearing one by one.
     """
     if decider is None:
-        from graphs.llm import decide_with_escalation as decider
+        from graphs.llm import decide_with_escalation
+
+        def decider(state, questions):
+            # No tier-3 generative judge for suitability (admin decision
+            # 2026-12-25): it costs ~10-20s per unsettled chunk and its
+            # accept-biased verdicts bypass the review band. Unsettled
+            # rows fall through to "review" for the admin instead.
+            return decide_with_escalation(
+                state, questions, use_generative_judge=False
+            )
 
     inputs = _collect_inputs(
         db, word_text,
@@ -390,6 +419,7 @@ def iter_suitability_batches(
         properties=properties,
         base_word=base_word,
         candidate_slugs=candidate_slugs,
+        word_tags=word_tags,
     )
     category = inputs["category"]
     merged_properties = inputs["merged_properties"]
@@ -425,6 +455,7 @@ def iter_suitability_batches(
         "properties": merged_properties,
         "candidates": report_candidates,
         "excluded_unclassified": inputs["excluded_unclassified"],
+        "excluded_pattern": inputs["excluded_pattern"],
         "blocked_no_step": inputs["blocked_no_step"],
         "rules_considered": len(inputs["rules"]),
         "rules_without_template": inputs["rules_without_template"],
@@ -447,6 +478,7 @@ def build_suitability_report(
     log_decisions: bool = True,
     batch_size: int = DEFAULT_BATCH_SIZE,
     progress_cb=None,
+    word_tags: list[str] | None = None,
 ) -> dict:
     """Judge every (blueprint x linked step) candidate for a word.
 
@@ -466,6 +498,7 @@ def build_suitability_report(
         decider=decider,
         log_decisions=log_decisions,
         batch_size=batch_size,
+        word_tags=word_tags,
     ):
         if event_name == "batch" and progress_cb is not None:
             progress_cb(payload)

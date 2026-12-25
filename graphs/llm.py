@@ -70,8 +70,9 @@ DEFAULT_PRIMARY_DECISION_MODEL = "typesafe/jev-1.16"
 # return HTTP 429 ("Token rate limit exceeded") with no Retry-After header,
 # while a single call after ~a minute idle succeeds in ~0.5s. decide() therefore
 # walks a priority chain of models and moves to the next on failure instead
-# of sleeping; pacing is tracked per model, not globally.
-_last_decision_request_at_by_model: dict[str, float] = {}
+# of sleeping. (Client-side pacing was removed at admin request 2026-12-25:
+# Jev is not subject to the free Perplexity rate window, and the 1s floor
+# dominated word-suitability latency across ~81 sequential batches.)
 
 
 def _clean_model_chain(models: Any, head: str | None = None) -> list[str]:
@@ -269,15 +270,6 @@ def _normalize_decision_answer(raw: Any) -> dict[str, Any]:
     }
 
 
-def _pace_decision_call(model: str, min_interval_s: float) -> None:
-    last = _last_decision_request_at_by_model.get(model)
-    if last is not None and min_interval_s > 0:
-        wait = min_interval_s - (time.monotonic() - last)
-        if wait > 0:
-            time.sleep(wait)
-    _last_decision_request_at_by_model[model] = time.monotonic()
-
-
 def _retry_delay(response: Any, attempt: int, base_s: float, cap_s: float) -> float:
     headers = getattr(response, "headers", None) or {}
     retry_after = headers.get("retry-after") or headers.get("Retry-After")
@@ -299,7 +291,6 @@ def decide(
     rounds: int = 1,
     backoff_base_s: float = 5.0,
     backoff_cap_s: float = 30.0,
-    min_interval_s: float = 1.0,
     timeout_s: float = 45.0,
 ) -> dict[str, Any]:
     """Ask the saved decision model chain typed questions about ``state``.
@@ -344,7 +335,6 @@ def decide(
         if round_no > 1:
             time.sleep(_retry_delay(last_response, round_no - 1, backoff_base_s, backoff_cap_s))
         for candidate in chain:
-            _pace_decision_call(candidate, min_interval_s)
             attempt_started = time.monotonic()
             payload = {"model": candidate, "state": state, "questions": questions}
             try:

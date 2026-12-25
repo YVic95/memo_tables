@@ -52,6 +52,7 @@ def test_blueprints_are_saved_and_deleted_individually(db_session, grammar_rule)
         "kind": "table",
         "priority": "high",
         "word_types": ["noun"],
+        "word_subtypes": ["gender_exception"],
         "rationale": "Makes the rule's contrast visible.",
         "blueprint": "Display the two-by-two form table.",
         "sources": ["grammar rule"],
@@ -74,6 +75,7 @@ def test_blueprints_are_saved_and_deleted_individually(db_session, grammar_rule)
     assert first["saved"]["version"] == 1
     assert [item["kind"] for item in first["saved"]["template"]["exercise_blueprints"]] == ["table"]
     assert first["saved"]["template"]["exercise_blueprints"][0]["word_types"] == ["noun"]
+    assert first["saved"]["template"]["exercise_blueprints"][0]["word_subtypes"] == ["gender_exception"]
 
     deleted = delete_blueprint(grammar_rule.id, "table", 1, {}, db_session)
     assert deleted["saved"]["version"] == 2

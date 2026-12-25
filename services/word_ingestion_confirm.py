@@ -46,6 +46,7 @@ def confirm_word(
     sense_hint: str = "",
     translation: str | None = None,
     task_id: uuid.UUID | None = None,
+    word_pattern: dict | None = None,
     trigger: str = "manual_form",
     decider=None,
     translator: Callable[[str, str], str | None] | None = None,
@@ -65,6 +66,15 @@ def confirm_word(
         commit=False, sense_hint=sense_hint,
     )
     details: dict = {"mode": mode, "category_slug": category.slug}
+    if isinstance(word_pattern, dict) and word_pattern.get("facts"):
+        # Persisted on the task so reruns reuse the pattern property
+        # instead of re-deriving it generatively (word_pattern.py).
+        details["word_pattern"] = {
+            "pattern": word_pattern.get("pattern", ""),
+            "facts": word_pattern["facts"],
+            "tags": [str(t) for t in (word_pattern.get("tags") or [])],
+            "source": word_pattern.get("source", "generative"),
+        }
     missing: list[str] = []
 
     has_translation = (
@@ -76,7 +86,10 @@ def confirm_word(
     )
     if not has_translation and native_language_id:
         text = (translation or "").strip() or None
-        if text is None and mode == "light":
+        if text is None and mode in ("light", "full"):
+            # Full words get a stored translation at confirm too (one small
+            # generative call, injectable in tests), so reruns can tell the
+            # decider has_translation=true instead of inferring it.
             if translator is None:
                 from services.word_light_generation import make_generative_translator
 
@@ -187,8 +200,9 @@ def confirm_word(
                 depth=1, reason="confirmed; paradigm/generation pending (Phase 3)",
                 suggested_category_id=word_category_id, details=details, commit=False,
             )
-        else:
-            task.details = {**(task.details or {}), **details}
+        # get_or_create_task may return a pre-existing active task: always
+        # merge fresh details (pattern/translation/missing) into it.
+        task.details = {**(task.details or {}), **details}
         transition_task(
             db, task, "partial",
             reason="confirmed; paradigm/generation pending (Phase 3)", commit=False,
@@ -201,13 +215,13 @@ def confirm_word(
                 depth=1, reason="light pipeline incomplete: " + ", ".join(missing),
                 suggested_category_id=word_category_id, details=details, commit=False,
             )
-        else:
-            task.details = {**(task.details or {}), **details}
+        task.details = {**(task.details or {}), **details}
+        if task.status != "partial":
             transition_task(
                 db, task, "partial",
                 reason="light pipeline incomplete: " + ", ".join(missing), commit=False,
             )
-            details["task_status"] = "partial"
+        details["task_status"] = "partial"
     elif task is not None:
         transition_task(db, task, "done", reason="confirmed complete-for-class", commit=False)
         details["task_status"] = "done"
