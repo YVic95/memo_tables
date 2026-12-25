@@ -41,7 +41,9 @@ DECISION_FAMILIES = (
 
 
 def _json_column():
-    return JSON().with_variant(JSONB, "postgresql")
+    # Column(...) wrapper is load-bearing: a bare type instance assigned to
+    # a mapped attribute does NOT become a column (values silently dropped).
+    return Column(JSON().with_variant(JSONB, "postgresql"))
 
 
 class WordIngestionDecision(Base):

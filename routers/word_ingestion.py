@@ -393,6 +393,7 @@ class WordConfirmRequest(BaseModel):
     translation: str | None = Field(default=None, max_length=500)
     task_id: uuid.UUID | None = None
     word_pattern: dict | None = None
+    suitability_choices: list[dict] | None = None
 
 
 @router.get("/api/admin/word-ingestion/categories")
@@ -449,6 +450,7 @@ def word_confirm(body: WordConfirmRequest, user: Admin, db: DB):
             translation=body.translation,
             task_id=body.task_id,
             word_pattern=body.word_pattern,
+            suitability_choices=body.suitability_choices,
         )
     except LookupError as exc:
         raise HTTPException(status_code=422, detail=str(exc))

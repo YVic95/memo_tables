@@ -542,6 +542,11 @@
   let wordMode = "type";
   let wordQueue = [];
   let wordLastDone = null;
+  // Per-candidate admin ticks (keyed by run-local candidate key). Defaults:
+  // accept band ticked, review/skip unticked (plan §12 Q9: a bad exercise is
+  // worse than a skipped one). Kept in JS state so streamed re-renders of
+  // the suitability stage don't lose tick changes.
+  let suitabilityChoices = {};
 
   function wordMsg(msg) { const el = $("#wiWordMsg"); if (el) el.textContent = msg; }
   function wordPair() {
@@ -622,15 +627,23 @@
     if (s._partial) {
       html += `<p class="small muted" role="status">⟳ Resolving rules one by one — ${s._partial.resolved}/${s._partial.total} candidates (batch ${s._partial.batch_index}/${s._partial.batch_total}) · latest: <b>${esc(s._partial.rule_name || "")}</b></p>`;
     }
+    (s.candidates || []).forEach((cand) => {
+      if (!(cand.key in suitabilityChoices)) suitabilityChoices[cand.key] = cand.band === "accept";
+    });
+    const chosenCount = (s.candidates || []).filter((c) => suitabilityChoices[c.key]).length;
+    if ((s.candidates || []).length) {
+      html += `<p class="small muted">Tick exercises to include at Confirm — accept pre-ticked; review/skip unticked unless you tick them (recorded as overrides). ${chosenCount}/${s.candidates.length} chosen.</p>`;
+    }
     const byLesson = {};
     (s.candidates || []).forEach((cand) => {
       const key = `${cand.lesson_order}. ${cand.lesson}`;
       (byLesson[key] = byLesson[key] || []).push(cand);
     });
     Object.keys(byLesson).sort().forEach((lesson) => {
-      html += `<div class="wi-lesson"><h4>${esc(lesson)}</h4><div class="wi-tablewrap"><table class="wi-table"><thead><tr><th>Kind</th><th>Rule</th><th>Step</th><th class="num">Fit</th><th>Decision</th></tr></thead><tbody>`;
+      html += `<div class="wi-lesson"><h4>${esc(lesson)}</h4><div class="wi-tablewrap"><table class="wi-table"><thead><tr><th><input type="checkbox" data-suit-lesson-all="${esc(lesson)}" title="Tick/untick whole lesson" aria-label="Tick/untick whole lesson"></th><th>Kind</th><th>Rule</th><th>Step</th><th class="num">Fit</th><th>Decision</th></tr></thead><tbody>`;
       byLesson[lesson].forEach((cand) => {
-        html += `<tr><td>${esc(cand.kind)}</td><td>${esc(cand.rule_name)}</td><td>${esc(cand.step_number)} · ${esc(cand.step_title || "")}</td><td class="num">${pct(cand.probability)}</td><td>${bandPill(cand.band)}</td></tr>`;
+        const checked = suitabilityChoices[cand.key] ? " checked" : "";
+        html += `<tr><td><input type="checkbox" class="wi-suit-choice" data-suit-key="${esc(cand.key)}" data-suit-lesson="${esc(lesson)}"${checked} aria-label="Include this exercise at Confirm"></td><td>${esc(cand.kind)}</td><td>${esc(cand.rule_name)}</td><td>${esc(cand.step_number)} · ${esc(cand.step_title || "")}</td><td class="num">${pct(cand.probability)}</td><td>${bandPill(cand.band)}</td></tr>`;
       });
       html += `</tbody></table></div></div>`;
     });
@@ -673,6 +686,7 @@
     const btn = $("#wiRunWordBtn");
     btn.disabled = true;
     wordLastDone = null;
+    suitabilityChoices = {};
     $("#wiWordConfirm").hidden = true;
     $("#wiWordStages").innerHTML = `<div class="wi-stage"><h3>Running… lookup</h3></div>`;
     wordMsg("Running pipeline…");
@@ -790,6 +804,19 @@
       task_id: q ? q.task_id : null,
       word_pattern: done.word_pattern || null,
     };
+    const suitCandidates = (done.suitability && done.suitability.candidates) || [];
+    if (suitCandidates.length) {
+      body.suitability_choices = suitCandidates.map((c) => ({
+        key: c.key,
+        grammar_rule_id: c.grammar_rule_id,
+        blueprint_index: c.blueprint_index,
+        step_id: c.step_id,
+        kind: c.kind,
+        band: c.band,
+        probability: c.probability,
+        accepted: suitabilityChoices[c.key] ?? c.band === "accept",
+      }));
+    }
     const btn = $("#wiConfirmBtn");
     btn.disabled = true;
     $("#wiConfirmMsg").textContent = "Saving…";
@@ -798,6 +825,7 @@
       const bits = [`Saved “${data.word_text}” (${data.category_slug}, ${data.mode}).`];
       if (data.translation) bits.push(`Translation: ${data.translation}.`);
       if (data.grammar_rule_name) bits.push(`Covering rule: ${data.grammar_rule_name}.`);
+      if (data.suitability_review) bits.push(`Chosen exercises: ${data.suitability_review.chosen_count}/${data.suitability_review.candidate_count} (${data.suitability_review.override_count} override(s) vs decider bands).`);
       if (data.missing && data.missing.length) bits.push(`Still missing: ${data.missing.join(", ")} (task ${data.task_status}).`);
       else bits.push("Complete for its class ✓.");
       $("#wiConfirmMsg").textContent = bits.join(" ");
@@ -866,6 +894,22 @@
         $("#wiPickBlock").hidden = wordMode !== "pick";
         if (wordMode === "pick") loadQueue();
       }));
+    document.addEventListener("change", (e) => {
+      const box = e.target.closest && e.target.closest(".wi-suit-choice");
+      if (box) {
+        suitabilityChoices[box.dataset.suitKey] = box.checked;
+        return;
+      }
+      const all = e.target.closest && e.target.closest("[data-suit-lesson-all]");
+      if (all) {
+        document.querySelectorAll(".wi-suit-choice").forEach((b) => {
+          if (b.dataset.suitLesson === all.dataset.suitLessonAll) {
+            b.checked = all.checked;
+            suitabilityChoices[b.dataset.suitKey] = all.checked;
+          }
+        });
+      }
+    });
     $("#wiRunWordBtn").addEventListener("click", runWord);
     $("#wiConfirmBtn").addEventListener("click", confirmWord);
     $("#wiQueueRefresh").addEventListener("click", loadQueue);

@@ -25,15 +25,93 @@ from crud.table_data import (
     get_or_create_word_rule_assignment,
     get_or_create_word_translation,
 )
+from crud.word_ingestion_decisions import record_admin_override
 from crud.word_tasks import get_or_create_task, get_task, transition_task
 from graphs.category_table_config import pipeline_mode_for_slug
 from models.grammar_rule_rows import GrammarRuleRow
 from models.language import Language
 from models.word_categories import WordCategory
 from models.word_forms import WordForm
+from models.word_ingestion_decisions import WordIngestionDecision
 from models.word_rule_assignments import WordRuleAssignment
 from models.word_translations import WordTranslation
 from services.closed_class_inventories import _assign_covering_rule, _rules_for_category
+
+
+def _suitability_review(db: Session, lemma_text: str, choices: list[dict]) -> dict:
+    """Normalize admin suitability ticks into the task-details review block.
+
+    `choices` comes from the UI-2 report rows: one entry per candidate the
+    admin saw, with `accepted` = ticked. Only ticked triples are stored as
+    `chosen` (Phase 3 generation consumes these); ticks that disagree with
+    the decider band (expected = band == "accept") are also recorded as
+    `admin_override` on the matching decision-log row (golden-set labels).
+    """
+    chosen: list[dict] = []
+    chosen_by_band = {"accept": 0, "review": 0, "skip": 0}
+    override_count = 0
+    for choice in choices:
+        if not isinstance(choice, dict):
+            raise ValueError("suitability_choices entries must be objects")
+        band = choice.get("band")
+        if band not in chosen_by_band:
+            raise ValueError(f"unknown suitability band: {band!r}")
+        try:
+            rule_id = uuid.UUID(str(choice["grammar_rule_id"]))
+            step_id = uuid.UUID(str(choice["step_id"]))
+            blueprint_index = int(choice["blueprint_index"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"malformed suitability choice: {choice!r}") from exc
+        accepted = bool(choice.get("accepted"))
+        probability = choice.get("probability")
+        probability = float(probability) if isinstance(probability, (int, float)) else None
+        entry = {
+            "key": choice.get("key"),
+            "grammar_rule_id": str(rule_id),
+            "blueprint_index": blueprint_index,
+            "step_id": str(step_id),
+            "kind": choice.get("kind"),
+            "band": band,
+            "probability": probability,
+        }
+        if accepted:
+            chosen.append(entry)
+            chosen_by_band[band] += 1
+        if accepted != (band == "accept"):
+            override_count += 1
+            # Match on the run-local candidate key when the client sent one:
+            # (rule, step) alone is NOT unique (several blueprints share a
+            # rule+step), which mis-attributed overrides to sibling rows.
+            decision_query = db.query(WordIngestionDecision).filter(
+                WordIngestionDecision.word_text == lemma_text,
+                WordIngestionDecision.family == "suitability",
+                WordIngestionDecision.grammar_rule_id == rule_id,
+                WordIngestionDecision.scenario_step_id == step_id,
+            )
+            if choice.get("key"):
+                decision_query = decision_query.filter(
+                    WordIngestionDecision.question_key == choice["key"]
+                )
+            row = decision_query.order_by(WordIngestionDecision.created_at.desc()).first()
+            if row is not None and not row.admin_override:
+                record_admin_override(
+                    db,
+                    row.id,
+                    {
+                        "band": "accept" if accepted else "skip",
+                        "accepted": accepted,
+                        "decider_band": band,
+                        "probability": probability,
+                    },
+                    commit=False,
+                )
+    return {
+        "chosen": chosen,
+        "candidate_count": len(choices),
+        "chosen_count": len(chosen),
+        "chosen_by_band": chosen_by_band,
+        "override_count": override_count,
+    }
 
 
 def confirm_word(
@@ -47,6 +125,7 @@ def confirm_word(
     translation: str | None = None,
     task_id: uuid.UUID | None = None,
     word_pattern: dict | None = None,
+    suitability_choices: list[dict] | None = None,
     trigger: str = "manual_form",
     decider=None,
     translator: Callable[[str, str], str | None] | None = None,
@@ -75,6 +154,10 @@ def confirm_word(
             "tags": [str(t) for t in (word_pattern.get("tags") or [])],
             "source": word_pattern.get("source", "generative"),
         }
+    if suitability_choices is not None:
+        details["suitability_review"] = _suitability_review(
+            db, lemma_text, suitability_choices
+        )
     missing: list[str] = []
 
     has_translation = (
@@ -238,6 +321,7 @@ def confirm_word(
         "forms_created": forms_created,
         "grammar_rule_name": rule_name,
         "translation": details.get("translation"),
+        "suitability_review": details.get("suitability_review"),
         "task_id": str(task.id) if task else None,
         "task_status": details.get("task_status") or (task.status if task else None),
         "details": details,
