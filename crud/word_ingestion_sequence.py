@@ -65,7 +65,11 @@ def get_sequence_status(db: Session) -> list[dict]:
                 "details": row.details if row else None,
             }
         )
-        if not done:
+        # open_class_words (step 3) is endless by design — words keep flowing
+        # through it — so it never blocks the next step: generation (step 4)
+        # unlocks through it. Per-word eligibility for step 4 is gated
+        # separately (captured suitability choices; see router payload).
+        if not done and step_key != "open_class_words":
             unlocked = False
     return status
 

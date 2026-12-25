@@ -17,6 +17,7 @@
     table_creation: "Paradigm tables",
     closed_class_inventories: "Closed-class inventories",
     open_class_words: "Individual words",
+    generation: "Generation (Phase 3)",
   };
   let activeStepKey = null;
 
@@ -30,6 +31,7 @@
     document.querySelectorAll(".wi-tabpanel").forEach((panel) => {
       panel.hidden = panel.id !== `wiTab-${stepKey}`;
     });
+    if (stepKey === "generation") loadPhase3Words();
     void steps;
   }
 
@@ -587,7 +589,7 @@
       const data = await api("/api/admin/word-ingestion/queue?limit=200");
       wordQueue = data.queue || [];
       sel.innerHTML = wordQueue.length ? wordQueue.map((q) =>
-        `<option value="${esc(q.task_id)}" data-word="${esc(q.word_text)}" data-sense="${esc(q.sense_hint || "")}" data-slug="${esc(q.category_slug || "")}">${esc(q.word_text)} · ${esc(q.category_slug)} · ${esc(q.status)} · refs ${q.reference_count}${q.reason ? " — " + esc(q.reason) : ""}</option>`
+        `<option value="${esc(q.task_id)}" data-base-word="${esc(q.base_word_id || "")}" data-word="${esc(q.word_text)}" data-sense="${esc(q.sense_hint || "")}" data-slug="${esc(q.category_slug || "")}">${esc(q.word_text)} · ${esc(q.category_slug)} · ${esc(q.status)} · refs ${q.reference_count}${q.reason ? " — " + esc(q.reason) : ""}</option>`
       ).join("") : `<option value="">(queue empty)</option>`;
     } catch (e) { wordMsg(e.message); }
   }
@@ -657,7 +659,7 @@
     const sel = $("#wiQueueSelect");
     const opt = sel.options[sel.selectedIndex];
     if (!opt || !opt.value) return null;
-    return { task_id: opt.value, word_text: opt.dataset.word, sense_hint: opt.dataset.sense, slug: opt.dataset.slug };
+    return { task_id: opt.value, base_word_id: opt.dataset.baseWord, word_text: opt.dataset.word, sense_hint: opt.dataset.sense, slug: opt.dataset.slug };
   }
 
   async function runWord() {
@@ -830,9 +832,269 @@
       else bits.push("Complete for its class ✓.");
       $("#wiConfirmMsg").textContent = bits.join(" ");
       $("#wiWordConfirm").hidden = true;
+      loadPhase3Words(); // newly confirmed word becomes step-4 eligible
       if (wordMode === "pick") loadQueue();
     } catch (e) { $("#wiConfirmMsg").textContent = e.message; }
     btn.disabled = false;
+  }
+
+  /* ---------------- Phase 3 actions (generate paradigms / exercises / approve) ---------------- */
+  let phase3WordId = null;
+  // Session gating: 0 = nothing clicked yet, 1 = paradigms generated,
+  // 2 = exercises generated. Write stays disabled until Generate paradigms
+  // succeeds; Approve until Generate exercises succeeds. Switching the
+  // selected word resets the stage.
+  let phase3Stage = 0;
+
+  function applyPhase3Stage() {
+    const ensureBtn = document.getElementById("wiEnsureParadigmsBtn");
+    const writeBtn = document.getElementById("wiWriteTablesBtn");
+    const approveBtn = document.getElementById("wiApproveDraftsBtn");
+    if (ensureBtn) ensureBtn.disabled = !phase3WordId;
+    if (writeBtn) writeBtn.disabled = !phase3WordId || phase3Stage < 1;
+    if (approveBtn) approveBtn.disabled = !phase3WordId || phase3Stage < 2;
+  }
+
+  let phase3Words = [];
+
+  async function loadPhase3Words() {
+    const sel = $("#wiPhase3WordSelect");
+    if (!sel) return;
+    const previous = sel.value;
+    try {
+      const data = await api("/api/admin/word-ingestion/phase3/words");
+      phase3Words = data.words || [];
+      sel.innerHTML = phase3Words.length ? phase3Words.map((w) =>
+        `<option value="${esc(w.base_word_id)}" data-word="${esc(w.word_text)}">${esc(w.word_text)} · ${esc(w.category_slug || "")} · ${w.chosen_count} chosen · ${esc(w.task_status)}</option>`
+      ).join("") : `<option value="">(no word has passed step 3 yet)</option>`;
+      if (previous && phase3Words.some((w) => w.base_word_id === previous)) sel.value = previous;
+      syncPhase3FromPicker(true); // reloads (e.g. after an action) keep the click-stage
+    } catch (e) { setPhase3Word(null); }
+  }
+
+  function syncPhase3FromPicker(preserveStage = false) {
+    const sel = $("#wiPhase3WordSelect");
+    if (!sel || !sel.value) { setPhase3Word(null); return; }
+    const wordObj = phase3Words.find((w) => w.base_word_id === sel.value) || null;
+    const opt = sel.options[sel.selectedIndex];
+    setPhase3Word(sel.value, wordObj ? wordObj.word_text : (opt ? opt.dataset.word : ""), wordObj, preserveStage);
+  }
+
+  function renderPhase3State(wordObj) {
+    const stateEl = $("#wiPhase3State");
+    const rulesBox = $("#wiPhase3Rules");
+    const rulesBody = $("#wiPhase3RulesBody");
+    const blockedEl = $("#wiPhase3Blocked");
+    if (!stateEl) return;
+    if (!wordObj) { stateEl.textContent = ""; if (rulesBox) rulesBox.hidden = true; return; }
+    const parts = [];
+    const ensure = wordObj.paradigm_ensure;
+    if (ensure && ensure.totals) {
+      const t = ensure.totals;
+      parts.push(`Paradigms (last run): ${t.complete || 0} complete · ${t.incomplete || 0} incomplete · ${t.blocked_no_rows || 0} blocked · ${t.blocked_multiword || 0} parts-based${t.errors ? ` · ${t.errors} errors` : ""} · ${t.forms_created || 0} forms created`);
+    } else if (wordObj.assignments_count) {
+      parts.push(`Paradigms: ${wordObj.assignments_count} rule assignment(s), ${wordObj.forms_count} forms already generated`);
+    } else {
+      parts.push("Paradigms: nothing generated yet");
+    }
+    parts.push(wordObj.drafts_count || wordObj.approved_count
+      ? `Exercises: ${wordObj.drafts_count} drafts · ${wordObj.approved_count} approved`
+      : "Exercises: none yet");
+    stateEl.textContent = parts.join("  |  ");
+    if (rulesBox && rulesBody) {
+      const reports = (ensure && ensure.rules) || [];
+      const formsByRule = new Map(
+        (wordObj.generated_forms || []).map((g) => [g.grammar_rule_id, g.forms || []])
+      );
+      const statusPill = (s) =>
+        `<span class="pill ${s === "complete" ? "ok" : s === "incomplete" ? "warn" : s === "error" ? "bad" : "grey"}">${esc(s === "blocked_multiword" ? "parts-based" : s)}</span>`;
+      const reportByRule = new Map(reports.map((r) => [r.grammar_rule_id, r]));
+      // Row labels are GrammarRuleRow labels. For verb paradigms they are
+      // persons (Yo/Tú/…) — meaningful "label: form" pairs. But many noun
+      // rules' blueprint rows are EXAMPLE words (libro/papel/luz…,
+      // agua/libros/tiempo; participle rows hablar/comer/…), so pairing
+      // them with this word's form ("libro: mesas") is meaningless. When
+      // no label is a known paradigm label, show just the unique forms.
+      const paradigmLabels = new Set([
+        "yo", "tú", "tu", "él", "ella", "él/ella", "él/ella/usted",
+        "nosotros", "nosotras", "vosotros", "vosotras", "ellos", "ellas",
+        "ellos/ellas", "ellos/ellas/ustedes", "usted", "ustedes", "vos",
+        "i", "you", "he", "she", "he/she", "it", "we", "you all", "they",
+        "masculino", "femenino", "singular", "plural",
+      ]);
+      const normLabel = (l) =>
+        (l || "").trim().toLowerCase().replace(/,\s*no$/, "");
+      const formsHtml = (forms) => {
+        if (forms.every((f) => !paradigmLabels.has(normLabel(f.label)))) {
+          const unique = [...new Set(forms.map((f) => f.form))];
+          return `${unique.map((f) => `<b>${esc(f)}</b>`).join(" · ")} <span class="muted">(blueprint example rows — label omitted)</span>`;
+        }
+        return forms.map((f) => `${esc(f.label)}: <b>${esc(f.form)}</b>`).join(" · ");
+      };
+      // Union of last-run rules and rules that actually have generated forms.
+      const ruleIds = [...new Set([...reports.map((r) => r.grammar_rule_id), ...formsByRule.keys()])];
+      // Parts-based rules with no ensured prerequisites and no assembled
+      // forms cannot be shown meaningfully (e.g. reflexive pronoun parts):
+      // list them as blocked below instead of empty 0/N rows.
+      const hasPrereq = (r) => {
+        const p = (r && r.prerequisites) || {};
+        return (p.auxiliary || []).length > 0 || !!p.own_token || !!p.command_form || !!p.decomposition;
+      };
+      const isBlockedMulti = (x) =>
+        x.report && x.report.status === "blocked_multiword"
+        && !hasPrereq(x.report) && !x.forms.length;
+      const visible = ruleIds
+        .map((rid) => ({ rid, report: reportByRule.get(rid) || null, forms: formsByRule.get(rid) || [] }))
+        .filter((x) => !isBlockedMulti(x) && ((x.report && x.report.status !== "blocked_no_rows") || x.forms.length));
+      const blocked = reports.filter((r) => r.status === "blocked_no_rows");
+      const blockedMulti = reports.filter((r) =>
+        r.status === "blocked_multiword" && !hasPrereq(r)
+        && !(formsByRule.get(r.grammar_rule_id) || []).length);
+      rulesBox.hidden = !visible.length && !blocked.length && !blockedMulti.length;
+      rulesBody.innerHTML = visible.map((x) => {
+        const name = (x.report && x.report.rule_name) || (wordObj.generated_forms || []).find((g) => g.grammar_rule_id === x.rid)?.rule_name || x.rid;
+        let formsText;
+        let rowsText;
+        if (x.report && x.report.status === "blocked_multiword") {
+          // Compound rule stores no forms itself: rows ready = rows whose
+          // parts (auxiliary + own token) are both ensured, from the stored
+          // prerequisite counts of the last run.
+          const pre = x.report.prerequisites || {};
+          const auxTotal = (pre.auxiliary || []).reduce(
+            (s, a) => s + ((a.forms_existing || 0) + (a.forms_created || 0)), 0);
+          const ownTotal = pre.own_token
+            ? (pre.own_token.forms_existing || 0) + (pre.own_token.forms_created || 0) : 0;
+          const total = x.report.rows_total || 0;
+          // No prerequisites at all means nothing was ensured — don't
+          // present the fallback as fully ready (the old 6/6-over-empty bug).
+          const ready = !total || !(auxTotal || ownTotal)
+            ? 0
+            : Math.min(auxTotal || total, ownTotal || total, total);
+          const auxNames = (pre.auxiliary || []).map((a) => a.word).join(", ");
+          const own = pre.own_token ? `${pre.own_token.role} (${pre.own_token.rule_name || ""})` : "";
+          if (x.forms.length) {
+            // Assembled display-only from the stored single-token parts
+            // (auxiliary forms + own token); DB keeps the parts separate.
+            formsText = formsHtml(x.forms);
+            rowsText = `${x.forms.length}/${total || x.forms.length}`;
+          } else {
+            formsText = `<span class="muted">assembled from parts at exercise time${auxNames || own ? ` — ${esc([auxNames, own].filter(Boolean).join(" + "))}` : ""}</span>`;
+            rowsText = `${ready}/${total}`;
+          }
+        } else if (x.forms.length) {
+          formsText = formsHtml(x.forms);
+          rowsText = x.report && x.report.rows_total
+            ? `${(x.report.forms_existing || 0) + (x.report.forms_created || 0)}/${x.report.rows_total}`
+            : `${x.forms.length}`;
+        } else {
+          formsText = `<span class="muted">—</span>`;
+          rowsText = x.report && x.report.rows_total
+            ? `${(x.report.forms_existing || 0) + (x.report.forms_created || 0)}/${x.report.rows_total}`
+            : "0";
+        }
+        return `<tr><td>${esc(name)}</td><td>${x.report ? statusPill(x.report.status) : `<span class="pill grey">generated</span>`}</td><td class="small">${formsText}</td><td class="num">${rowsText}</td></tr>`;
+      }).join("");
+      if (blockedEl) {
+        const chunks = [];
+        if (blocked.length) chunks.push(`Blocked (no paradigm rows): ${blocked.map((r) => r.rule_name || r.grammar_rule_id).join(", ")}`);
+        if (blockedMulti.length) chunks.push(`Blocked (parts-based, not assemblable yet — no prerequisites ensured; re-run Generate paradigms): ${blockedMulti.map((r) => r.rule_name || r.grammar_rule_id).join(", ")}`);
+        blockedEl.textContent = chunks.join("  |  ");
+      }
+    }
+  }
+
+  function setPhase3Word(id, label, wordObj = null, preserveStage = false) {
+    phase3WordId = id || null;
+    if (!preserveStage) phase3Stage = 0;
+    const box = $("#wiPhase3");
+    if (!box) return;
+    box.hidden = !phase3WordId;
+    if (phase3WordId) {
+      $("#wiPhase3Desc").textContent =
+        `For “${label}”: generate paradigm forms for its chosen rules, generate draft table exercises from them, then approve the drafts.`;
+      if (!preserveStage) $("#wiPhase3Msg").textContent = "";
+      renderPhase3State(wordObj);
+    } else {
+      renderPhase3State(null);
+    }
+    applyPhase3Stage();
+  }
+
+  async function ensureParadigmsStreamed(msg) {
+    // Streamed per rule: generation is minutes-long (one generative call per
+    // rule with missing forms), so report progress instead of a frozen spinner.
+    const response = await fetch(`/api/admin/word-ingestion/words/${phase3WordId}/ensure-paradigms/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.detail || `Request failed (${response.status})`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let full = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sep;
+      while ((sep = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, sep);
+        buffer = buffer.slice(sep + 2);
+        let event = "message"; let data = null;
+        block.split("\n").forEach((line) => {
+          if (line.startsWith("event:")) event = line.slice(6).trim();
+          if (line.startsWith("data:")) { try { data = JSON.parse(line.slice(5).trim()); } catch (_) {} }
+        });
+        if (!data) continue;
+        if (event === "rule") {
+          msg.textContent = `Generating paradigms… ${data.rule_index}/${data.rule_total}: ${data.rule_name || data.grammar_rule_id} — ${data.status}${data.forms_created ? ` (+${data.forms_created} forms)` : ""}`;
+        } else if (event === "error") {
+          throw new Error(data.detail || data.message || "Generation failed");
+        } else if (event === "done") {
+          full = data;
+        }
+      }
+    }
+    if (!full) throw new Error("Generation stream ended without a result");
+    return full;
+  }
+
+  async function phase3Action(kind) {
+    if (!phase3WordId) return;
+    const buttons = ["wiEnsureParadigmsBtn", "wiWriteTablesBtn", "wiApproveDraftsBtn"]
+      .map((id) => document.getElementById(id)).filter(Boolean);
+    buttons.forEach((b) => { b.disabled = true; });
+    const msg = $("#wiPhase3Msg");
+    msg.textContent = kind === "ensure"
+      ? "Generating paradigms… one generative call per rule with missing forms — this can take a minute."
+      : "Working…";
+    const paths = {
+      ensure: `/api/admin/word-ingestion/words/${phase3WordId}/ensure-paradigms`,
+      write: `/api/admin/word-ingestion/words/${phase3WordId}/write-table-exercises`,
+      approve: `/api/admin/word-ingestion/words/${phase3WordId}/approve-drafts`,
+    };
+    try {
+      const data = kind === "ensure"
+        ? await ensureParadigmsStreamed(msg)
+        : await api(paths[kind], { method: "POST", body: JSON.stringify({}) });
+      if (kind === "ensure") {
+        const t = data.totals || {};
+        msg.textContent = `Paradigms generated: ${t.rules || 0} rules — ${t.complete || 0} complete, ${t.incomplete || 0} incomplete, ${t.blocked_no_rows || 0} blocked (no paradigm rows), ${t.blocked_multiword || 0} parts-based (auxiliary + participle ensured), ${t.errors || 0} errors; ${t.forms_created || 0} forms created.`;
+        phase3Stage = Math.max(phase3Stage, 1);
+      } else if (kind === "write") {
+        const errs = (data.errors || []).map((e) => e.error).slice(0, 3).join(" · ");
+        msg.textContent = `Drafts: ${(data.created || []).length} created, ${(data.reused || []).length} already existed, ${(data.errors || []).length} skipped${errs ? ` (${errs})` : ""}.`;
+        phase3Stage = Math.max(phase3Stage, 2);
+      } else {
+        msg.textContent = `Approved ${(data.approved || []).length} draft(s).`;
+      }
+    } catch (e) { msg.textContent = e.message; }
+    applyPhase3Stage();
+    loadPhase3Words(); // refresh already-generated counts without resetting the click-stage
   }
 
   function init() {
@@ -912,12 +1174,18 @@
     });
     $("#wiRunWordBtn").addEventListener("click", runWord);
     $("#wiConfirmBtn").addEventListener("click", confirmWord);
+    $("#wiPhase3WordSelect").addEventListener("change", syncPhase3FromPicker);
+    $("#wiPhase3Refresh").addEventListener("click", loadPhase3Words);
+    $("#wiEnsureParadigmsBtn").addEventListener("click", () => phase3Action("ensure"));
+    $("#wiWriteTablesBtn").addEventListener("click", () => phase3Action("write"));
+    $("#wiApproveDraftsBtn").addEventListener("click", () => phase3Action("approve"));
     $("#wiQueueRefresh").addEventListener("click", loadQueue);
     loadSequence();
     loadTables();
     loadPairs();
     loadWordCategories();
     loadWordPairs();
+    loadPhase3Words();
   }
 
   document.addEventListener("DOMContentLoaded", init);

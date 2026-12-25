@@ -1,5 +1,5 @@
 <link rel="stylesheet" href="/static/css/word-ingestion.css?v=13">
-<script src="/static/js/word-ingestion.js?v=22" defer></script>
+<script src="/static/js/word-ingestion.js?v=37" defer></script>
 <section class="word-ingestion" aria-label="Word ingestion">
   <header class="wi-head">
     <h1>Word ingestion</h1>
@@ -140,7 +140,41 @@
         </div>
         <div class="stage-note" id="wiConfirmMsg" role="status"></div>
       </div>
+
     </div>
+  </section>
+
+  <section class="wi-tabpanel" id="wiTab-generation" role="tabpanel" hidden>
+  <div class="card">
+    <h2>Generation (Phase 3)
+      <span class="wi-help" tabindex="0" data-tip="Step 4 applies only to words that already passed step 3 (Individual words) with suitability choices captured at Confirm. Generate paradigms creates WordForms for the word's chosen rules with a generative call; Generate exercises creates draft table exercises (one per chosen blueprint × lesson step) from those forms; approving bulk-approves the drafts. Buttons unlock in that order. Generation itself is endless — exercise kinds beyond table come in later slices.">?</span>
+    </h2>
+    <p class="note">Pick a word that completed step 3. Paradigm forms are generated first, then draft table exercises are generated from them, then approved in bulk.</p>
+    <div class="toolbar">
+      <select id="wiPhase3WordSelect" aria-label="Words ready for generation" style="flex:1;min-width:220px"></select>
+      <button class="btn secondary" id="wiPhase3Refresh" type="button">Refresh</button>
+    </div>
+    <div id="wiPhase3" hidden>
+      <p class="note" id="wiPhase3Desc" style="margin-top:0"></p>
+      <div class="stage-note" id="wiPhase3State" role="status"></div>
+      <div id="wiPhase3Rules" hidden>
+        <h4 style="margin:10px 0 4px">Already generated</h4>
+        <div class="wi-tablewrap">
+          <table class="wi-table">
+            <thead><tr><th>Rule</th><th>Status</th><th>Generated forms (label: form)</th><th class="num">Rows</th></tr></thead>
+            <tbody id="wiPhase3RulesBody"></tbody>
+          </table>
+        </div>
+        <p class="small muted" id="wiPhase3Blocked"></p>
+      </div>
+      <div class="actions">
+        <button class="btn secondary" id="wiEnsureParadigmsBtn" type="button">Generate paradigms</button>
+        <button class="btn secondary" id="wiWriteTablesBtn" type="button" disabled>Generate exercises</button>
+        <button class="btn secondary" id="wiApproveDraftsBtn" type="button" disabled>Approve drafts</button>
+      </div>
+      <div class="stage-note" id="wiPhase3Msg" role="status"></div>
+    </div>
+  </div>
   </section>
 
   <div class="modal-overlay" id="wi-light-modal-overlay" aria-hidden="true">

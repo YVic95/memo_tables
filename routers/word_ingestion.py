@@ -43,6 +43,23 @@ from services.closed_class_inventories import (
 from services.paradigm_table_ensure import ensure_paradigm_tables, gate_status
 from services.word_ingestion_run import run_word_ingestion_events
 from services.word_ingestion_confirm import confirm_word
+from services.word_paradigm_ensure import (
+    chosen_triples,
+    eligible_generation_words,
+    ensure_word_paradigms,
+    iter_ensure_word_paradigms,
+    _totals as _ensure_totals,
+)
+from crud.word_ingestion_sequence import is_step_unlocked
+from services.exercise_writer import (
+    approve_exercises,
+    approve_word_drafts,
+    write_chosen_table_exercises,
+    write_table_exercise,
+)
+from models.grammar_rules import GrammarRule
+from models.base_words import BaseWord
+from models.word_tasks import WordTask
 from crud.word_tasks import list_queue
 from graphs.category_table_config import pipeline_mode_for_slug
 from models.word_categories import WordCategory
@@ -330,10 +347,45 @@ def _sequence_payload(db: DB, user: Admin) -> dict:
                 else inv_gate["blocking_reason"] or "locked by previous step"
             )
             step["gate"] = inv_gate
+        elif step["step_key"] == "generation":
+            gen_gate = _generation_gate(db)
+            step["gate"] = gen_gate
+            step["can_proceed"] = bool(
+                gen_gate["satisfied"] and step["unlocked"] and not step["done"]
+            )
+            step["blocking_reason"] = (
+                None
+                if step["done"] or step["can_proceed"]
+                else (
+                    "locked by previous step"
+                    if not step["unlocked"]
+                    else gen_gate["blocking_reason"]
+                )
+            )
         else:
             step["can_proceed"] = bool(step["unlocked"] and not step["done"])
             step["blocking_reason"] = None if step["can_proceed"] or step["done"] else "locked by previous step"
     return {"steps": _jsonable_steps(steps)}
+
+
+def _generation_gate(db: Session) -> dict:
+    """Step 4 gate: at least one word passed step 3 with captured choices."""
+    eligible = eligible_generation_words(db)
+    if eligible:
+        return {"satisfied": True, "blocking_reason": None, "eligible_count": len(eligible)}
+    return {
+        "satisfied": False,
+        "blocking_reason": "no confirmed word with suitability choices yet — add a word in step 3 (Individual words) and Confirm & save it first",
+        "eligible_count": 0,
+    }
+
+
+def _require_generation_unlocked(db: Session) -> None:
+    if not is_step_unlocked(db, "generation"):
+        raise HTTPException(
+            status_code=422,
+            detail="generation step is locked: complete steps 1-2 first (see sequence status)",
+        )
 
 
 @router.get("/api/admin/word-ingestion/sequence")
@@ -394,6 +446,213 @@ class WordConfirmRequest(BaseModel):
     task_id: uuid.UUID | None = None
     word_pattern: dict | None = None
     suitability_choices: list[dict] | None = None
+
+
+@router.get("/api/admin/word-ingestion/phase3/words")
+def phase3_words(user: Admin, db: DB):
+    """Step-4 eligible words: passed step 3 with captured suitability choices."""
+    return {"words": eligible_generation_words(db)}
+
+
+class EnsureParadigmsRequest(BaseModel):
+    grammar_rule_id: uuid.UUID | None = None  # pilot a single rule when set
+
+
+@router.post("/api/admin/word-ingestion/words/{base_word_id}/ensure-paradigms")
+def ensure_word_paradigms_endpoint(
+    base_word_id: uuid.UUID, body: EnsureParadigmsRequest, user: Admin, db: DB
+):
+    """Phase 3 Step 6: assignments + paradigm forms for a confirmed word's
+    admin-chosen rules. Report stored on the word's task details."""
+    _require_generation_unlocked(db)
+    word = db.get(BaseWord, base_word_id)
+    if word is None:
+        raise HTTPException(status_code=404, detail="base word not found")
+    task = (
+        db.query(WordTask)
+        .filter_by(base_word_id=word.id)
+        .order_by(WordTask.updated_at.desc())
+        .first()
+    )
+    chosen = chosen_triples(task) if task else []
+    if not chosen:
+        raise HTTPException(
+            status_code=422,
+            detail="no suitability choices captured for this word (confirm it via UI-2 first)",
+        )
+    from services.word_light_generation import make_generative_decomposition_fn
+
+    _lang = db.get(Language, word.language_id)
+    report = ensure_word_paradigms(
+        db,
+        word,
+        chosen,
+        rule_ids=[body.grammar_rule_id] if body.grammar_rule_id else None,
+        decompose_fn=make_generative_decomposition_fn(
+            target_language_name=(_lang.name if _lang else "") or "the target language"
+        ),
+    )
+    if task is not None:
+        task.details = {**(task.details or {}), "paradigm_ensure": report}
+        db.commit()
+    return report
+
+
+class WriteTableExerciseRequest(BaseModel):
+    grammar_rule_id: uuid.UUID
+    blueprint_index: int = 0
+    step_id: uuid.UUID
+
+
+@router.post("/api/admin/word-ingestion/words/{base_word_id}/ensure-paradigms/stream")
+def ensure_paradigms_stream(base_word_id: uuid.UUID, body: EnsureParadigmsRequest, user: Admin, db: DB):
+    """SSE variant of ensure-paradigms: one `rule` event per finished rule
+    (the run takes minutes — a word can have ~48 chosen rules × generative
+    call each), then a terminal `done` with the full report."""
+    _require_generation_unlocked(db)
+    word = db.get(BaseWord, base_word_id)
+    if word is None:
+        raise HTTPException(status_code=404, detail="base word not found")
+    task = (
+        db.query(WordTask)
+        .filter_by(base_word_id=word.id)
+        .order_by(WordTask.updated_at.desc())
+        .first()
+    )
+    if not (task and chosen_triples(task)):
+        raise HTTPException(
+            status_code=422,
+            detail="no suitability choices captured for this word (confirm it via UI-2 first)",
+        )
+    rule_ids = [body.grammar_rule_id] if body.grammar_rule_id else None
+
+    def event_stream():
+        session = SessionLocal()
+        try:
+            stream_word = session.get(BaseWord, base_word_id)
+            if stream_word is None:
+                yield sse_event("error", {"detail": "base word not found"})
+                return
+            stream_task = (
+                session.query(WordTask)
+                .filter_by(base_word_id=base_word_id)
+                .order_by(WordTask.updated_at.desc())
+                .first()
+            )
+            from services.word_light_generation import (
+                make_generative_decomposition_fn,
+            )
+
+            _lang = session.get(Language, stream_word.language_id)
+            _decompose_fn = make_generative_decomposition_fn(
+                target_language_name=(_lang.name if _lang else "") or "the target language"
+            )
+            reports = []
+            for report in iter_ensure_word_paradigms(
+                session, stream_word, chosen_triples(stream_task),
+                rule_ids=rule_ids, decompose_fn=_decompose_fn,
+            ):
+                reports.append(report)
+                # Persist progress after every rule: if the browser tab closes
+                # mid-run, the UI still shows everything generated so far.
+                if stream_task is not None:
+                    stream_task.details = {
+                        **(stream_task.details or {}),
+                        "paradigm_ensure": {
+                            "base_word_id": str(base_word_id),
+                            "word_text": stream_word.text,
+                            "rules": reports,
+                            "totals": _ensure_totals(reports),
+                            "partial": True,
+                        },
+                    }
+                    session.commit()
+                yield sse_event("rule", report)
+            full = {
+                "base_word_id": str(base_word_id),
+                "word_text": stream_word.text,
+                "rules": reports,
+                "totals": _ensure_totals(reports),
+            }
+            if stream_task is not None:
+                stream_task.details = {
+                    **(stream_task.details or {}),
+                    "paradigm_ensure": full,
+                }
+                session.commit()
+            yield sse_event("done", full)
+        finally:
+            session.close()
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@router.post("/api/admin/word-ingestion/words/{base_word_id}/write-table-exercise")
+def write_table_exercise_endpoint(
+    base_word_id: uuid.UUID, body: WriteTableExerciseRequest, user: Admin, db: DB
+):
+    """Phase 3 Step 8 pilot: write/reuse one draft table exercise."""
+    _require_generation_unlocked(db)
+    word = db.get(BaseWord, base_word_id)
+    if word is None:
+        raise HTTPException(status_code=404, detail="base word not found")
+    rule = db.get(GrammarRule, body.grammar_rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="grammar rule not found")
+    try:
+        return write_table_exercise(
+            db,
+            word,
+            rule,
+            blueprint_index=body.blueprint_index,
+            step_id=body.step_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/api/admin/word-ingestion/words/{base_word_id}/write-table-exercises")
+def write_chosen_table_exercises_endpoint(base_word_id: uuid.UUID, user: Admin, db: DB):
+    """Phase 3 pilot batch: draft table exercise per chosen table triple."""
+    _require_generation_unlocked(db)
+    word = db.get(BaseWord, base_word_id)
+    if word is None:
+        raise HTTPException(status_code=404, detail="base word not found")
+    task = (
+        db.query(WordTask)
+        .filter_by(base_word_id=word.id)
+        .order_by(WordTask.updated_at.desc())
+        .first()
+    )
+    chosen = chosen_triples(task) if task else []
+    if not chosen:
+        raise HTTPException(
+            status_code=422,
+            detail="no suitability choices captured for this word (confirm it via UI-2 first)",
+        )
+    return write_chosen_table_exercises(db, word, chosen)
+
+
+@router.post("/api/admin/word-ingestion/words/{base_word_id}/approve-drafts")
+def approve_word_drafts_endpoint(base_word_id: uuid.UUID, user: Admin, db: DB):
+    """Bulk-approve this word's draft table exercises."""
+    _require_generation_unlocked(db)
+    word = db.get(BaseWord, base_word_id)
+    if word is None:
+        raise HTTPException(status_code=404, detail="base word not found")
+    return approve_word_drafts(db, word.id)
+
+
+class ApproveExercisesRequest(BaseModel):
+    exercise_ids: list[uuid.UUID]
+
+
+@router.post("/api/admin/word-ingestion/exercises/approve")
+def approve_exercises_endpoint(body: ApproveExercisesRequest, user: Admin, db: DB):
+    """Bulk-approve draft exercises (review surface action)."""
+    return approve_exercises(db, body.exercise_ids)
 
 
 @router.get("/api/admin/word-ingestion/categories")

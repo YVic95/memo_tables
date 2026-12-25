@@ -168,6 +168,64 @@ def test_sequence_override_and_reset(admin_client, db_session):
     assert bad.status_code == 422
 
 
+def test_generation_step_gate_and_phase3_words(admin_client, db_session, language):
+    from models.word_categories import WordCategory
+    from models.word_tasks import WordTask
+    from crud.table_data import get_or_create_base_word
+
+    cat = WordCategory(name="Nouns", slug="noun")
+    db_session.add(cat)
+    db_session.commit()
+    db_session.refresh(cat)
+    word = get_or_create_base_word(db_session, "mesa", language.id, cat.id)
+    task = WordTask(
+        base_word_id=word.id, trigger="manual_form", depth=1, status="partial",
+        details={
+            "suitability_review": {"chosen": [{"grammar_rule_id": str(uuid.uuid4())}]},
+            "paradigm_ensure": {
+                "totals": {"rules": 1, "complete": 1, "incomplete": 0,
+                           "blocked_no_rows": 0, "errors": 0, "forms_created": 3,
+                           "forms_existing": 0},
+                "rules": [{"rule_name": "Noun Gender", "status": "complete",
+                           "forms_created": 3, "rows_total": 3, "forms_existing": 0}],
+            },
+        },
+    )
+    db_session.add(task)
+    db_session.commit()
+    plain = get_or_create_base_word(db_session, "silla", language.id, cat.id)
+    db_session.add(WordTask(
+        base_word_id=plain.id, trigger="manual_form", depth=1, status="partial", details={},
+    ))
+    db_session.commit()
+
+    # Steps 1-2 not done: generation locked, ensure refused.
+    locked = admin_client.post(
+        f"/api/admin/word-ingestion/words/{word.id}/ensure-paradigms", json={}
+    )
+    assert locked.status_code == 422
+
+    for key in ("table_creation", "closed_class_inventories"):
+        done = admin_client.post(
+            "/api/admin/word-ingestion/sequence/complete",
+            json={"step_key": key, "overridden": True},
+        )
+        assert done.status_code == 200, done.text
+    steps = {s["step_key"]: s for s in done.json()["steps"]}
+    assert steps["generation"]["unlocked"] is True
+    assert steps["generation"]["can_proceed"] is True
+    assert steps["generation"]["gate"]["eligible_count"] == 1
+
+    words = admin_client.get("/api/admin/word-ingestion/phase3/words").json()["words"]
+    assert [w["word_text"] for w in words] == ["mesa"]
+    assert words[0]["assignments_count"] == 0
+    assert words[0]["forms_count"] == 0
+    assert words[0]["drafts_count"] == 0
+    assert words[0]["approved_count"] == 0
+    assert words[0]["paradigm_ensure"]["totals"]["forms_created"] == 3
+    assert words[0]["generated_forms"] == []
+
+
 def test_sequence_gate_blocks_proceed_without_ready_rules(admin_client, db_session):
     # No ready rules exist in this DB: derived gate unsatisfied, normal
     # proceed refused server-side, step reports can_proceed=False.
@@ -413,3 +471,95 @@ def test_confirm_light_word_assigns_single_rule(admin_client, db_session, langua
     assert data["mode"] == "light"
     assert data["grammar_rule_name"] == "Definite articles"
     assert data["complete_for_class"] is True
+
+
+def test_ensure_paradigms_endpoint(admin_client, db_session, language, monkeypatch):
+    from models.canonical_rules import CanonicalRule
+    from models.grammar_rule_rows import GrammarRuleRow
+    from models.grammar_rules import GrammarRule
+    from models.word_categories import WordCategory
+    from models.word_tasks import WordTask
+    from crud.table_data import get_or_create_base_word
+
+    native = Language(code="en", name="English")
+    db_session.add(native)
+    db_session.commit()
+    db_session.refresh(native)
+    cat = WordCategory(name="Nouns", slug="noun")
+    db_session.add(cat)
+    db_session.commit()
+    db_session.refresh(cat)
+    canon = CanonicalRule(
+        native_language_id=native.id, target_language_id=language.id,
+        word_category_id=cat.id, level="A1", name="Noun Gender",
+        description="gender", position=1, slug="noun-gender", is_active=True,
+    )
+    db_session.add(canon)
+    db_session.commit()
+    db_session.refresh(canon)
+    rule = GrammarRule(
+        name="Noun Gender", description="gender", language_id=language.id,
+        word_category_id=cat.id, canonical_rule_id=canon.id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    db_session.add(GrammarRuleRow(
+        grammar_rule_id=rule.id, label="singular", description=None, table_no=0, position=0,
+    ))
+    db_session.commit()
+
+    word = get_or_create_base_word(db_session, "mesa", language.id, cat.id)
+    task = WordTask(
+        base_word_id=word.id, trigger="manual_form", depth=1, status="partial",
+        details={"suitability_review": {"chosen": [{
+            "grammar_rule_id": str(rule.id), "blueprint_index": 0,
+            "step_id": str(uuid.uuid4()), "kind": "table", "band": "accept",
+            "probability": 0.95,
+        }]}},
+    )
+    db_session.add(task)
+    db_session.commit()
+
+    from crud.word_ingestion_sequence import complete_step
+
+    complete_step(db_session, "table_creation", overridden=True)
+    complete_step(db_session, "closed_class_inventories", overridden=True)
+
+    monkeypatch.setattr(
+        "services.word_light_generation.make_generative_forms_generator",
+        lambda **kw: (lambda w, rows: {(0, 0): "mesa"}),
+    )
+    resp = admin_client.post(
+        f"/api/admin/word-ingestion/words/{word.id}/ensure-paradigms", json={}
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["totals"]["forms_created"] == 1
+    assert data["rules"][0]["status"] == "complete"
+
+    db_session.refresh(task)
+    assert task.details["paradigm_ensure"]["totals"]["forms_created"] == 1
+
+    task_id_value = task.id
+    monkeypatch.setattr(
+        word_ingestion_router_module, "SessionLocal", lambda: db_session
+    )
+    with admin_client.stream(
+        "POST", f"/api/admin/word-ingestion/words/{word.id}/ensure-paradigms/stream", json={}
+    ) as streamed:
+        assert streamed.status_code == 200
+        text = "".join(streamed.iter_text())
+    assert "event: rule" in text
+    assert "event: done" in text
+    # Stream closes its session (the shared test session here): re-query fresh.
+    from models.word_tasks import WordTask as _WordTask
+
+    task = db_session.query(_WordTask).filter_by(id=task_id_value).one()
+    assert task.details["paradigm_ensure"]["totals"]["rules"] == 1
+    assert "partial" not in task.details["paradigm_ensure"]
+
+    missing = admin_client.post(
+        f"/api/admin/word-ingestion/words/{uuid.uuid4()}/ensure-paradigms", json={}
+    )
+    assert missing.status_code == 404

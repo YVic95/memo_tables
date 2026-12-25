@@ -17,8 +17,9 @@ class TestSequenceGate:
             "table_creation",
             "closed_class_inventories",
             "open_class_words",
+            "generation",
         ]
-        assert [s["unlocked"] for s in status] == [True, False, False]
+        assert [s["unlocked"] for s in status] == [True, False, False, False]
         assert all(s["status"] == "pending" for s in status)
 
     def test_completion_unlocks_next_step_only(self, db_session):
@@ -42,6 +43,15 @@ class TestSequenceGate:
         reset_step(db_session, "table_creation")
         assert is_step_unlocked(db_session, "closed_class_inventories") is False
         assert is_step_unlocked(db_session, "open_class_words") is False
+
+    def test_generation_unlocks_through_endless_open_class_words(self, db_session):
+        complete_step(db_session, "table_creation")
+        complete_step(db_session, "closed_class_inventories")
+        # Step 3 is endless (never "done"), yet step 4 must unlock through it.
+        assert is_step_unlocked(db_session, "open_class_words") is True
+        assert is_step_unlocked(db_session, "generation") is True
+        reset_step(db_session, "closed_class_inventories")
+        assert is_step_unlocked(db_session, "generation") is False
 
     def test_unknown_step_rejected(self, db_session):
         with pytest.raises(ValueError):
