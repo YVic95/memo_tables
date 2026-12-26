@@ -12,6 +12,7 @@ from models.base_words import BaseWord
 from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
 from models.word_categories import WordCategory
 from models.word_rule_assignments import WordRuleAssignment
+from models.word_tasks import WordTask
 from models.word_translations import WordTranslation
 from routers.auth import require_admin
 from serve import app
@@ -66,6 +67,21 @@ def test_relationship_explorer_reads_live_database_records():
     )
     db_session.add(word)
     db_session.flush()
+    # Gap 2 fixtures: 'hoy' is a pending sentence stub with a sense hint;
+    # 'casa' has only a done stub task (negative control for the badge).
+    stub_word = BaseWord(
+        text="hoy",
+        language_id=grammar_rule.language_id,
+        word_category_id=grammar_rule.word_category_id,
+        sense_hint="today",
+    )
+    db_session.add(stub_word)
+    db_session.flush()
+    db_session.add_all([
+        WordTask(base_word_id=stub_word.id, trigger="sentence_stub", depth=1, status="pending"),
+        WordTask(base_word_id=word.id, trigger="sentence_stub", depth=1, status="done"),
+    ])
+    db_session.flush()
     db_session.add_all([
         WordTranslation(base_word_id=word.id, language_id=grammar_rule.language_id, translation="house"),
         WordRuleAssignment(base_word_id=word.id, grammar_rule_id=grammar_rule.id),
@@ -104,10 +120,17 @@ def test_relationship_explorer_reads_live_database_records():
         catalog = client.get("/api/admin/exercise-relationships?mode=words")
         assert catalog.status_code == 200
         body = catalog.json()
-        assert body["counts"]["words"] == 1
+        assert body["counts"]["words"] == 2
         assert body["counts"]["rules"] == 1
-        assert body["items"][0]["title"] == "casa"
-        assert body["items"][0]["translations"] == ["house"]
+        assert body["counts"]["pendingStubs"] == 1
+        items_by_title = {item["title"]: item for item in body["items"]}
+        assert items_by_title["casa"]["translations"] == ["house"]
+        assert items_by_title["casa"]["isStub"] is False
+        assert items_by_title["casa"]["stubStatus"] is None
+        assert items_by_title["casa"]["senseHint"] == ""
+        assert items_by_title["hoy"]["isStub"] is True
+        assert items_by_title["hoy"]["stubStatus"] == "pending"
+        assert items_by_title["hoy"]["senseHint"] == "today"
 
         word_detail = client.get(
             f"/api/admin/exercise-relationships/detail?type=word&id={word.id}"
@@ -115,6 +138,15 @@ def test_relationship_explorer_reads_live_database_records():
         assert word_detail.status_code == 200
         assert word_detail.json()["rules"][0]["title"] == "Noun Gender"
         assert word_detail.json()["guidanceBlueprints"][0]["kind"] == "translationChoice"
+        assert word_detail.json()["isStub"] is False
+
+        stub_detail = client.get(
+            f"/api/admin/exercise-relationships/detail?type=word&id={stub_word.id}"
+        )
+        assert stub_detail.status_code == 200
+        assert stub_detail.json()["isStub"] is True
+        assert stub_detail.json()["stubStatus"] == "pending"
+        assert stub_detail.json()["senseHint"] == "today"
 
         exercise_catalog = client.get(
             "/api/admin/exercise-relationships?mode=exercises&exerciseSource=guidance"
@@ -139,6 +171,55 @@ def test_relationship_explorer_reads_live_database_records():
         # Learner tables are registered ORM models now, so create_all
         # provides storage (previously the explorer reported not-ready).
         assert learner_catalog.json()["exerciseStorageReady"] is True
+
+        # Word-detail learner linkage + exercise-detail word pills: seed a
+        # minimal learner exercise linked to 'casa' via its column axis.
+        from models.exercise_axes import ExerciseAxis
+        from models.exercises import Exercise
+        from models.language_pairs import LanguagePair
+        from models.video_scenario_steps import VideoScenarioStep
+        from models.video_scenarios import VideoScenario
+
+        pair = LanguagePair(native_language_id=english.id, target_language_id=spanish.id)
+        db_session.add(pair)
+        db_session.flush()
+        db_session.refresh(pair)
+        scenario = VideoScenario(language_pair_id=pair.pair_id, lesson_order=1, name="Lesson 1")
+        db_session.add(scenario)
+        db_session.flush()
+        db_session.refresh(scenario)
+        step = VideoScenarioStep(
+            scenario_id=scenario.id, word_category_id=category.id,
+            step_key="step-1", step_number=1, title="Step 1", description="...",
+        )
+        db_session.add(step)
+        db_session.flush()
+        learner = Exercise(
+            grammar_rule_id=grammar_rule.id, scenario_step_id=step.id, kind="table",
+            title="casa table", position=0, status="draft",
+            source_template_version=2, content_hash="explorer-test-hash",
+        )
+        db_session.add(learner)
+        db_session.flush()
+        db_session.add(ExerciseAxis(
+            exercise_id=learner.id, side="column", position=0, base_word_id=word.id,
+        ))
+        db_session.commit()
+
+        word_detail = client.get(
+            f"/api/admin/exercise-relationships/detail?type=word&id={word.id}"
+        )
+        assert word_detail.status_code == 200
+        linked = word_detail.json()["learnerExercises"]
+        assert [e["title"] for e in linked] == ["casa table"]
+
+        exercise_detail = client.get(
+            f"/api/admin/exercise-relationships/detail?type=exercise&id={learner.id}"
+        )
+        assert exercise_detail.status_code == 200
+        assert exercise_detail.json()["words"] == [
+            {"id": str(word.id), "text": "casa", "title": "casa"}
+        ]
     finally:
         app.dependency_overrides.clear()
         db_session.close()

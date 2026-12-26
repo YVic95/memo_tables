@@ -864,6 +864,15 @@ def word_queue(user: Admin, db: DB, limit: int = 100):
     }
 
 
+@router.get("/api/admin/word-ingestion/backfill")
+def word_backfill_report(user: Admin, db: DB, language_id: uuid.UUID | None = None, limit: int = 100):
+    """Phase 5 backfill sizing: existing full-class lexicon words with no
+    linked exercises, ranked by readiness. Read-only, no LLM calls."""
+    from services.word_backfill import backfill_report
+
+    return backfill_report(db, language_id=language_id, limit=limit)
+
+
 class ProcessStubsRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
 

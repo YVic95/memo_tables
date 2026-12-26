@@ -18,6 +18,7 @@ from models.video_scenario_steps import VideoScenarioStep
 from models.video_scenarios import VideoScenario
 from models.word_categories import WordCategory
 from models.word_forms import WordForm
+from models.word_tasks import WordTask
 from models.word_rule_assignments import WordRuleAssignment
 from models.word_translations import WordTranslation
 
@@ -43,6 +44,47 @@ EXERCISE_STORAGE_TABLES = {
 def _learner_storage_ready(db: Session) -> bool:
     inspector = inspect(db.get_bind())
     return all(inspector.has_table(table) for table in EXERCISE_STORAGE_TABLES)
+
+
+def _pending_stub_word_ids(db: Session, word_ids: list[UUID]) -> set[UUID]:
+    """Words among `word_ids` with a pending sentence_stub task (stub badge
+    predicate, plan §7.3/§9). Empty when word_tasks does not exist yet."""
+    if not word_ids or not inspect(db.get_bind()).has_table("word_tasks"):
+        return set()
+    return set(
+        db.scalars(
+            select(WordTask.base_word_id).where(
+                WordTask.base_word_id.in_(word_ids),
+                WordTask.trigger == "sentence_stub",
+                WordTask.status == "pending",
+            )
+        ).all()
+    )
+
+
+def _pending_stub_count(db: Session) -> int:
+    if not inspect(db.get_bind()).has_table("word_tasks"):
+        return 0
+    return int(
+        db.scalar(
+            select(func.count(WordTask.id)).where(
+                WordTask.trigger == "sentence_stub",
+                WordTask.status == "pending",
+            )
+        )
+        or 0
+    )
+
+
+def _uuid_bind(db: Session, value):
+    """Bind value for raw text() queries: SQLite GUID storage is undashed
+    hex, Postgres UUID accepts the canonical dashed string (and psycopg
+    adapts it). Accepts a UUID or a list of UUIDs (expanding binds)."""
+    is_sqlite = db.get_bind().dialect.name == "sqlite"
+    convert = (lambda v: v.hex) if is_sqlite else (lambda v: str(v))
+    if isinstance(value, list):
+        return [convert(v) for v in value]
+    return convert(value)
 
 
 def _blueprints(db: Session) -> list[dict[str, Any]]:
@@ -114,7 +156,7 @@ def _learner_exercises(
     params: dict[str, Any] = {"query": query, "pattern": f"%{query}%"}
     if rule_id is not None:
         conditions.append("e.grammar_rule_id = :rule_id")
-        params["rule_id"] = str(rule_id)
+        params["rule_id"] = _uuid_bind(db, rule_id)
     rows = db.execute(
         text(
             "SELECT e.id, e.grammar_rule_id, e.scenario_step_id, e.kind, e.title, "
@@ -194,6 +236,7 @@ def explorer_catalog(
                 .order_by(WordTranslation.language_id, WordTranslation.translation)
             ):
                 translations[item_id].append(translated)
+        stub_ids = _pending_stub_word_ids(db, ids)
         items = [
             {
                 "id": str(word.id),
@@ -203,6 +246,9 @@ def explorer_catalog(
                 "subtitle": category.name,
                 "category": category.slug,
                 "translations": translations[word.id],
+                "isStub": word.id in stub_ids,
+                "stubStatus": "pending" if word.id in stub_ids else None,
+                "senseHint": word.sense_hint or "",
             }
             for word, category in page
         ]
@@ -267,6 +313,7 @@ def explorer_catalog(
             "rules": rule_count,
             "guidance": len(guidance),
             "learnerExercises": learner_count,
+            "pendingStubs": _pending_stub_count(db),
         },
         "wordTypes": categories,
         "exerciseStorageReady": _learner_storage_ready(db),
@@ -304,14 +351,14 @@ def _word_linked_exercises(db: Session, word_id: UUID, rule_ids: list[UUID]) -> 
         " UNION SELECT i.exercise_id FROM exercise_items i JOIN sentence_wrong_variants wv ON wv.id = i.wrong_variant_id JOIN sentence_segments ss ON ss.sentence_id = wv.sentence_id WHERE ss.base_word_id = :word_id OR ss.word_form_id IN (SELECT id FROM word_forms_for_word)"
         " UNION SELECT c.exercise_id FROM exercise_table_cell_sentences cs JOIN exercise_table_cells c ON c.id = cs.cell_id JOIN sentence_segments ss ON ss.sentence_id = cs.sentence_id WHERE ss.base_word_id = :word_id OR ss.word_form_id IN (SELECT id FROM word_forms_for_word)"
         " UNION SELECT c.exercise_id FROM exercise_table_cell_blanks b JOIN exercise_table_cells c ON c.id = b.cell_id JOIN sentence_segments ss ON ss.id = b.sentence_segment_id WHERE ss.base_word_id = :word_id OR ss.word_form_id IN (SELECT id FROM word_forms_for_word)"
-        ") SELECT DISTINCT e.id, e.kind, e.title, e.status, r.name AS rule_name "
+        ") SELECT DISTINCT e.id, e.kind, e.title, e.status, e.position, r.name AS rule_name "
         "FROM exercises e JOIN grammar_rules r ON r.id = e.grammar_rule_id "
         "JOIN exercise_refs refs ON refs.exercise_id = e.id "
         "WHERE e.grammar_rule_id IN :rule_ids ORDER BY r.name, e.position, e.title"
     ).bindparams(bindparam("rule_ids", expanding=True))
     rows = db.execute(
         query,
-        {"word_id": str(word_id), "rule_ids": [str(rule_id) for rule_id in rule_ids]},
+        {"word_id": _uuid_bind(db, word_id), "rule_ids": _uuid_bind(db, list(rule_ids))},
     ).mappings()
     return [
         {
@@ -377,7 +424,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                     "SELECT wf.id FROM word_forms wf JOIN word_rule_assignments a "
                     "ON a.id = wf.word_rule_assignment_id WHERE a.base_word_id = :word_id) "
                     "ORDER BY s.id, ss.position LIMIT 100"
-                ), {"word_id": str(word.id)}
+                ), {"word_id": _uuid_bind(db, word.id)}
             ).mappings().all()
             occurrences: dict[str, dict[str, Any]] = {}
             for segment in segment_rows:
@@ -408,12 +455,16 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
             for rule_id in rule_ids
             for blueprint in _rule_exercises(db, rule_id)["guidanceBlueprints"]
         ]
+        is_stub = word.id in _pending_stub_word_ids(db, [word.id])
         return {
             "type": "word", "id": str(word.id), "title": word.text,
             "subtitle": category.name, "category": category.slug,
             "translations": translations, "rules": rules, "forms": forms,
             "guidanceBlueprints": guidance,
             "sentenceSegments": segments, "learnerExercises": exercise_links,
+            "isStub": is_stub,
+            "stubStatus": "pending" if is_stub else None,
+            "senseHint": word.sense_hint or "",
         }
 
     if entity_type == "rule" and parsed_id:
@@ -509,7 +560,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "JOIN grammar_rules r ON r.id = e.grammar_rule_id "
                 "JOIN video_scenario_steps s ON s.id = e.scenario_step_id "
                 "JOIN video_scenarios vs ON vs.id = s.scenario_id WHERE e.id = :id"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().first()
         if not row:
             return None
@@ -532,7 +583,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 " UNION SELECT ss.base_word_id FROM exercise_items i JOIN sentence_wrong_variants wv ON wv.id=i.wrong_variant_id JOIN sentence_segments ss ON ss.sentence_id=wv.sentence_id WHERE i.exercise_id=:id"
                 " UNION SELECT ss.base_word_id FROM exercise_table_cell_sentences cs JOIN exercise_table_cells c ON c.id=cs.cell_id JOIN sentence_segments ss ON ss.sentence_id=cs.sentence_id WHERE c.exercise_id=:id"
                 ") SELECT bw.id, bw.text FROM referenced_words rw JOIN base_words bw ON bw.id=rw.base_word_id ORDER BY bw.text"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().all()
         cells = [dict(item) for item in db.execute(
             text(
@@ -555,7 +606,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 " AND c.row_axis_id=rax.id AND c.column_axis_id=cax.id "
                 "WHERE e.id=:id AND (c.id IS NOT NULL OR wf.id IS NOT NULL) "
                 "ORDER BY rax.position, cax.position"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().all()]
         cell_parts = db.execute(
             text(
@@ -565,7 +616,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "LEFT JOIN word_forms wf ON wf.id=p.word_form_id "
                 "LEFT JOIN base_words bw ON bw.id=p.base_word_id "
                 "WHERE c.exercise_id=:id ORDER BY c.id, p.part_index"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().all()
         part_options = db.execute(
             text(
@@ -573,7 +624,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "JOIN exercise_table_cell_parts p ON p.id=o.cell_part_id "
                 "JOIN exercise_table_cells c ON c.id=p.cell_id "
                 "WHERE c.exercise_id=:id ORDER BY p.part_index, o.position"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().all()
         options_by_part: dict[str, list[str]] = {}
         for option in part_options:
@@ -588,7 +639,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "SELECT cs.cell_id, s.template FROM exercise_table_cell_sentences cs "
                 "JOIN exercise_table_cells c ON c.id=cs.cell_id "
                 "JOIN sentences s ON s.id=cs.sentence_id WHERE c.exercise_id=:id"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().all()
         sentence_by_cell = {str(item["cell_id"]): item["template"] for item in cell_sentences}
         for cell in cells:
@@ -605,7 +656,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "LEFT JOIN sentence_segments ts ON ts.id=i.target_segment_id "
                 "LEFT JOIN sentence_wrong_variants wv ON wv.id=i.wrong_variant_id "
                 "WHERE i.exercise_id=:id ORDER BY i.position"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().all()]
         item_options = db.execute(
             text(
@@ -615,7 +666,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 "LEFT JOIN sentence_wrong_variants wv ON wv.id=o.wrong_variant_id "
                 "LEFT JOIN sentences s ON s.id=o.sentence_id "
                 "WHERE i.exercise_id=:id ORDER BY i.position, o.position"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().all()
         options_by_item: dict[str, list[dict[str, Any]]] = {}
         for option in item_options:
@@ -628,7 +679,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
             text(
                 "SELECT position, word_snapshot, translation_snapshot FROM exercise_pairs "
                 "WHERE exercise_id=:id ORDER BY position"
-            ), {"id": str(parsed_id)}
+            ), {"id": _uuid_bind(db, parsed_id)}
         ).mappings().all()
         return {
             "type": "exercise", "id": str(row["id"]), "title": row["title"],
@@ -636,7 +687,15 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
             "status": row["status"], "position": row["position"],
             "ruleId": str(row["grammar_rule_id"]), "ruleName": row["rule_name"],
             "lessonName": row["lesson_name"], "stepKey": row["step_key"],
-            "stepTitle": row["step_title"], "words": [dict(item) for item in words],
+            "stepTitle": row["step_title"],
+            # JS linkList renders item.title; include it alongside text.
+            "words": [
+                {
+                    "id": str(item["id"] if isinstance(item["id"], UUID) else UUID(str(item["id"]))),
+                    "text": item["text"], "title": item["text"],
+                }
+                for item in words
+            ],
             "cells": [dict(item) for item in cells],
             "items": [dict(item) for item in items], "pairs": [dict(item) for item in pairs],
         }

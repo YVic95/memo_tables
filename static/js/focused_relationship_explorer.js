@@ -88,17 +88,22 @@
     function renderList() {
         const labels = { words: "Base words", rules: "Grammar rules", exercises: "Exercises" };
         $("#browser-title").textContent = labels[state.mode];
-        $("#browser-count").textContent = `${state.items.length} of ${state.total} items`;
+        const stubCount = state.mode === "words" ? Number(state.counts.pendingStubs || 0) : 0;
+        $("#browser-count").textContent = `${state.items.length} of ${state.total} items`
+            + (stubCount ? ` · ${countLabel(stubCount, "pending stub")}` : "");
         $("#entity-list").innerHTML = state.items.length ? state.items.map((item) => {
             const type = itemType(item);
             const id = item.id;
             const selected = state.selected?.type === type && state.selected?.id === id;
             const title = item.title || item.name || "Untitled";
-            const badge = type === "guidance" ? "Guidance" : type === "exercise" ? (item.status || "Learner") : "";
+            const badge = type === "guidance" ? "Guidance" : type === "exercise" ? (item.status || "Learner")
+                : type === "word" && item.isStub ? "Stub" : "";
+            const subtitle = [item.subtitle || "", item.senseHint ? `sense: ${item.senseHint}` : ""]
+                .filter(Boolean).join(" · ");
             return `<button type="button" class="entity-list-button ${selected ? "is-selected" : ""}"
                 data-open-type="${esc(type)}" data-open-id="${esc(id)}">
                 <span class="entity-main"><span class="entity-name">${esc(title)}</span>
-                    <span class="entity-subtitle">${esc(item.subtitle || "")}</span></span>
+                    <span class="entity-subtitle">${esc(subtitle)}</span></span>
                 <span class="entity-count" title="${esc(badge)}">${esc(badge || "›")}</span>
             </button>`;
         }).join("") : `<p class="entity-list-empty">${emptyListMessage()}</p>`;
@@ -185,9 +190,14 @@
             ).join(" ")}</div><div class="sentence-meta"><span>${esc(sentence.ruleName)}</span>
             <span>Click a token to follow its base-word link</span></div></article>`).join("") : "";
         const guidance = detail.guidanceBlueprints || [];
-        return `${detailHeader("BASE WORD", detail.title, `${detail.subtitle} · ${translation}`, [
+        const wordMeta = [detail.subtitle,
+            detail.senseHint ? `sense: ${detail.senseHint}` : "",
+            detail.isStub ? "Stub · pending sentence_stub processing" : "",
+            translation].filter(Boolean).join(" · ");
+        return `${detailHeader("BASE WORD", detail.title, wordMeta, [
             [detail.rules.length, "rule assignments"], [detail.forms.length, "forms"],
             [detail.sentenceSegments.length, "sentence segments"], [detail.learnerExercises.length, "linked learner exercises"],
+            ...(detail.isStub ? [[1, "pending stub"]] : []),
         ])}
         <div class="detail-grid">
             ${card("Assigned rules", countLabel(detail.rules.length, "rule"), linkList(detail.rules, "rule"))}
