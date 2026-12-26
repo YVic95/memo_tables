@@ -212,9 +212,14 @@ def test_generation_step_gate_and_phase3_words(admin_client, db_session, languag
         )
         assert done.status_code == 200, done.text
     steps = {s["step_key"]: s for s in done.json()["steps"]}
-    assert steps["generation"]["unlocked"] is True
-    assert steps["generation"]["can_proceed"] is True
-    assert steps["generation"]["gate"]["eligible_count"] == 1
+    # Step 4 (paradigms) unlocks through endless step 3 with one eligible word.
+    assert steps["paradigms"]["unlocked"] is True
+    assert steps["paradigms"]["can_proceed"] is True
+    assert steps["paradigms"]["gate"]["eligible_count"] == 1
+    # Step 5 (exercises) unlocks because mesa's paradigm-ensure report is
+    # complete (not partial) on its latest task.
+    assert steps["exercises"]["unlocked"] is True
+    assert steps["exercises"]["gate"]["paradigm_generated_count"] == 1
 
     words = admin_client.get("/api/admin/word-ingestion/phase3/words").json()["words"]
     assert [w["word_text"] for w in words] == ["mesa"]
@@ -222,8 +227,281 @@ def test_generation_step_gate_and_phase3_words(admin_client, db_session, languag
     assert words[0]["forms_count"] == 0
     assert words[0]["drafts_count"] == 0
     assert words[0]["approved_count"] == 0
+    assert words[0]["paradigms_generated"] is True
+    assert words[0]["exercise_eligible"] is True
     assert words[0]["paradigm_ensure"]["totals"]["forms_created"] == 3
     assert words[0]["generated_forms"] == []
+
+
+def _word_with_chosen(db_session, language, text, ensure_report=None):
+    from models.word_categories import WordCategory
+    from models.word_tasks import WordTask
+    from crud.table_data import get_or_create_base_word
+
+    cat = db_session.query(WordCategory).filter_by(slug="noun").first()
+    if cat is None:
+        cat = WordCategory(name="Nouns", slug="noun")
+        db_session.add(cat)
+        db_session.commit()
+        db_session.refresh(cat)
+    word = get_or_create_base_word(db_session, text, language.id, cat.id)
+    details = {
+        "suitability_review": {"chosen": [{
+            "grammar_rule_id": str(uuid.uuid4()), "blueprint_index": 0,
+            "step_id": str(uuid.uuid4()), "kind": "table",
+        }]},
+    }
+    if ensure_report is not None:
+        details["paradigm_ensure"] = ensure_report
+    task = WordTask(
+        base_word_id=word.id, trigger="manual_form", depth=1,
+        status="partial", details=details,
+    )
+    db_session.add(task)
+    db_session.commit()
+    db_session.refresh(task)
+    return word, task
+
+
+def _complete_steps_1_2(db_session):
+    from crud.word_ingestion_sequence import complete_step
+
+    complete_step(db_session, "table_creation", overridden=True)
+    complete_step(db_session, "closed_class_inventories", overridden=True)
+
+
+_COMPLETE_REPORT = {
+    "totals": {"rules": 1, "complete": 1, "forms_created": 3},
+    "rules": [{"rule_name": "Noun Gender", "status": "complete"}],
+}
+
+
+def test_exercises_locked_until_paradigms_generated_globally(admin_client, db_session, language):
+    _word_with_chosen(db_session, language, "mesa")  # chosen, but no ensure report
+    _complete_steps_1_2(db_session)
+
+    steps = {
+        s["step_key"]: s
+        for s in admin_client.get("/api/admin/word-ingestion/sequence").json()["steps"]
+    }
+    assert steps["paradigms"]["unlocked"] is True
+    # No paradigm-generated word yet: step-5 tab stays locked with its gate.
+    assert steps["exercises"]["unlocked"] is False
+    assert steps["exercises"]["can_proceed"] is False
+    assert steps["exercises"]["gate"]["satisfied"] is False
+    assert steps["exercises"]["gate"]["paradigm_generated_count"] == 0
+    assert "step 4" in steps["exercises"]["blocking_reason"]
+
+    refused = admin_client.post(
+        "/api/admin/word-ingestion/sequence/complete",
+        json={"step_key": "exercises"},
+    )
+    assert refused.status_code == 422
+
+
+def test_exercises_endpoints_require_paradigms_generated_per_word(
+    admin_client, db_session, language
+):
+    word, task = _word_with_chosen(db_session, language, "mesa")
+    _complete_steps_1_2(db_session)
+
+    write_batch = admin_client.post(
+        f"/api/admin/word-ingestion/words/{word.id}/write-table-exercises", json={}
+    )
+    assert write_batch.status_code == 422
+    assert "paradigms not generated yet" in write_batch.json()["detail"]
+
+    approve = admin_client.post(
+        f"/api/admin/word-ingestion/words/{word.id}/approve-drafts", json={}
+    )
+    assert approve.status_code == 422
+    assert "paradigms not generated yet" in approve.json()["detail"]
+
+    single = admin_client.post(
+        f"/api/admin/word-ingestion/words/{word.id}/write-table-exercise",
+        json={
+            "grammar_rule_id": str(uuid.uuid4()),
+            "blueprint_index": 0,
+            "step_id": str(uuid.uuid4()),
+        },
+    )
+    assert single.status_code == 422
+    assert "paradigms not generated yet" in single.json()["detail"]
+
+    # Read-only preview stays available (empty list) — no drafts can exist
+    # yet for this word, and listing does not generate anything.
+    listing = admin_client.get(
+        f"/api/admin/word-ingestion/words/{word.id}/exercises"
+    )
+    assert listing.status_code == 200
+    assert listing.json()["exercises"] == []
+
+    # A partial (mid-stream) report does not count as generated either.
+    task.details = {**task.details, "paradigm_ensure": {**_COMPLETE_REPORT, "partial": True}}
+    db_session.commit()
+    still = admin_client.post(
+        f"/api/admin/word-ingestion/words/{word.id}/approve-drafts", json={}
+    )
+    assert still.status_code == 422
+
+    # Completing the report flips the per-word gate.
+    task.details = {**task.details, "paradigm_ensure": _COMPLETE_REPORT}
+    db_session.commit()
+    ok = admin_client.post(
+        f"/api/admin/word-ingestion/words/{word.id}/approve-drafts", json={}
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["approved"] == []
+
+
+def test_exercise_preview_endpoints(admin_client, db_session, language):
+    from models.grammar_rules import GrammarRule
+    from models.grammar_rule_rows import GrammarRuleRow
+    from models.canonical_rules import CanonicalRule
+    from models.exercises import Exercise
+    from models.exercise_axes import ExerciseAxis
+    from models.exercise_table_cells import ExerciseTableCell
+    from models.exercise_table_cell_parts import ExerciseTableCellPart
+    from models.language_pairs import LanguagePair
+    from models.video_scenarios import VideoScenario
+    from models.video_scenario_steps import VideoScenarioStep
+    from models.word_categories import WordCategory
+
+    native = Language(code="en", name="English")
+    db_session.add(native)
+    db_session.commit()
+    db_session.refresh(native)
+    word, _task = _word_with_chosen(
+        db_session, language, "mesa", ensure_report=_COMPLETE_REPORT
+    )
+    other, _other_task = _word_with_chosen(
+        db_session, language, "silla", ensure_report=_COMPLETE_REPORT
+    )
+    cat = db_session.query(WordCategory).filter_by(slug="noun").one()
+    canon = CanonicalRule(
+        native_language_id=native.id, target_language_id=language.id,
+        word_category_id=cat.id, level="A1", name="Noun Gender",
+        description="gender", position=1, slug="noun-gender-preview", is_active=True,
+    )
+    db_session.add(canon)
+    db_session.commit()
+    db_session.refresh(canon)
+    rule = GrammarRule(
+        name="Noun Gender", description="gender", language_id=language.id,
+        word_category_id=cat.id, canonical_rule_id=canon.id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    rows = []
+    for position, label in enumerate(["singular", "plural"]):
+        row = GrammarRuleRow(
+            grammar_rule_id=rule.id, label=label, description=None,
+            table_no=0, position=position,
+        )
+        db_session.add(row)
+        rows.append(row)
+    pair = LanguagePair(native_language_id=native.id, target_language_id=language.id)
+    db_session.add(pair)
+    db_session.commit()
+    db_session.refresh(pair)
+    scenario = VideoScenario(
+        language_pair_id=pair.pair_id, lesson_order=1, name="Lesson 1"
+    )
+    db_session.add(scenario)
+    db_session.commit()
+    db_session.refresh(scenario)
+    step = VideoScenarioStep(
+        scenario_id=scenario.id, word_category_id=cat.id, step_key="step-1",
+        step_number=1, title="Step", description="...",
+    )
+    db_session.add(step)
+    db_session.commit()
+    db_session.refresh(step)
+
+    exercise = Exercise(
+        grammar_rule_id=rule.id, scenario_step_id=step.id, kind="table",
+        title="mesa — Noun Gender", position=0, status="draft",
+        content_hash="preview-test-hash",
+    )
+    db_session.add(exercise)
+    db_session.flush()
+    row_axes = []
+    for index, grow in enumerate(rows):
+        axis = ExerciseAxis(
+            exercise_id=exercise.id, side="row", position=index,
+            grammar_rule_row_id=grow.id,
+        )
+        db_session.add(axis)
+        row_axes.append(axis)
+    column_axis = ExerciseAxis(
+        exercise_id=exercise.id, side="column", position=0, base_word_id=word.id
+    )
+    db_session.add(column_axis)
+    db_session.flush()
+    # Insert parts out of order: detail must order by part_index.
+    first_cell = ExerciseTableCell(
+        exercise_id=exercise.id, row_axis_id=row_axes[0].id,
+        column_axis_id=column_axis.id, base_word_id=word.id, value="la mesa",
+    )
+    second_cell = ExerciseTableCell(
+        exercise_id=exercise.id, row_axis_id=row_axes[1].id,
+        column_axis_id=column_axis.id, base_word_id=word.id, value="las mesas",
+    )
+    db_session.add_all([first_cell, second_cell])
+    db_session.flush()
+    db_session.add_all([
+        ExerciseTableCellPart(
+            cell_id=first_cell.id, part_index=1, role="form",
+            mode="transformation", value="mesa", base_word_id=word.id,
+        ),
+        ExerciseTableCellPart(
+            cell_id=first_cell.id, part_index=0, role="article",
+            mode="selection", value="la", base_word_id=word.id,
+        ),
+    ])
+    db_session.commit()
+    _complete_steps_1_2(db_session)
+
+    listing = admin_client.get(
+        f"/api/admin/word-ingestion/words/{word.id}/exercises"
+    )
+    assert listing.status_code == 200, listing.text
+    items = listing.json()["exercises"]
+    assert len(items) == 1
+    assert items[0]["exercise_id"] == str(exercise.id)
+    assert items[0]["rule_name"] == "Noun Gender"
+    assert items[0]["kind"] == "table"
+    assert items[0]["status"] == "draft"
+    assert items[0]["cell_count"] == 2
+    # List stays cheap: no cell/part detail in the payload.
+    assert "rows" not in items[0] and "cells" not in items[0]
+
+    detail = admin_client.get(
+        f"/api/admin/word-ingestion/words/{word.id}/exercises/{exercise.id}"
+    )
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["rule_name"] == "Noun Gender"
+    assert [r["label"] for r in body["rows"]] == ["singular", "plural"]
+    assert body["columns"][0]["base_word_text"] == "mesa"
+    first = body["rows"][0]["cells"][0]
+    assert first["value"] == "la mesa"
+    assert [(p["part_index"], p["role"], p["value"]) for p in first["parts"]] == [
+        (0, "article", "la"), (1, "form", "mesa"),
+    ]
+    assert first["parts"][0]["base_word_text"] == "mesa"
+    assert body["rows"][1]["cells"][0]["parts"] == []
+
+    # Another word's exercise is not visible under this word (and vice versa).
+    wrong = admin_client.get(
+        f"/api/admin/word-ingestion/words/{other.id}/exercises/{exercise.id}"
+    )
+    assert wrong.status_code == 404
+    missing_word = admin_client.get(
+        f"/api/admin/word-ingestion/words/{uuid.uuid4()}/exercises"
+    )
+    assert missing_word.status_code == 404
 
 
 def test_sequence_gate_blocks_proceed_without_ready_rules(admin_client, db_session):
@@ -391,6 +669,31 @@ def test_categories_and_queue_endpoints(admin_client, db_session, language):
     assert len(queue) == 1
     assert queue[0]["word_text"] == "mesa"
     assert queue[0]["status"] == "pending"
+
+    # Words already through Step 4 (paradigms generated) leave the Step-3
+    # picker even though their task stays partial; a pending sentence stub
+    # remains listed.
+    from models.word_tasks import WordTask
+
+    done_word = get_or_create_base_word(db_session, "abrir", language.id, noun.id)
+    db_session.add(WordTask(
+        base_word_id=done_word.id, trigger="manual_form", depth=1, status="partial",
+        details={"paradigm_ensure": {
+            "totals": {"rules": 1, "complete": 1},
+            "rules": [{"rule_name": "Present", "status": "complete"}],
+        }},
+    ))
+    stub_word = get_or_create_base_word(db_session, "hoy", language.id, noun.id)
+    get_or_create_task(
+        db_session, stub_word.id, "sentence_stub", depth=1,
+        reason="sentence segment 'hoy.'",
+    )
+    db_session.commit()
+    queue = admin_client.get("/api/admin/word-ingestion/queue").json()["queue"]
+    texts = {q["word_text"] for q in queue}
+    assert texts == {"mesa", "hoy"}
+    hoy_row = next(q for q in queue if q["word_text"] == "hoy")
+    assert hoy_row["trigger"] == "sentence_stub"
 
 
 def test_confirm_stub_word(admin_client, db_session, language):

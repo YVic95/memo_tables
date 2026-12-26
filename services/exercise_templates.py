@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from graphs.exercise_template_models import mixed_kind_label
+from graphs.exercise_template_models import mixed_kind_label, mixed_parts_label
 from models.base_words import BaseWord
 from models.canonical_rules import CanonicalRule
 from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
@@ -182,7 +182,11 @@ def list_rules(db: Session) -> list[dict]:
                 if not isinstance(item, dict) or not item.get("kind"):
                     continue
                 item_table = ((item.get("example") or {}).get("table") or {}) if isinstance(item.get("example"), dict) else {}
-                label = mixed_kind_label(
+                # Mode-mix (per-part selection/transformation) takes
+                # precedence over slot-kind mix: e.g. a wordTransformation
+                # blueprint whose cells decompose into
+                # selection + transformation + transformation parts.
+                label = mixed_parts_label(item_table) or mixed_kind_label(
                     item_table.get("kinds") if isinstance(item_table, dict) else None,
                     item_table.get("cells") if isinstance(item_table, dict) else None,
                     item.get("blueprint"),
@@ -334,6 +338,9 @@ def _source_slot_grid(source_example: dict, source_kind: str | None = None) -> d
                     "sentence": copy.deepcopy(effective_sentence) if isinstance(effective_sentence, list) else None,
                     "translation": cell.get("translation") if isinstance(cell.get("translation"), str) else None,
                     "baseWordIndex": slot.get("baseWordIndex", column_index[column_ids[c]]),
+                    # Source per-part specs (roles/baseWords per token) are
+                    # preserved for derivation of compound multi-part cells.
+                    "parts": copy.deepcopy(slot.get("parts")) if isinstance(slot.get("parts"), list) else None,
                 }
                 grid_row.append(item)
                 indexed[(r, c)] = item
@@ -355,6 +362,7 @@ def _source_slot_grid(source_example: dict, source_kind: str | None = None) -> d
                     "sentence": copy.deepcopy(cell.get("sentence")) if isinstance(cell.get("sentence"), list) else None,
                     "translation": cell.get("translation") if isinstance(cell.get("translation"), str) else None,
                     "baseWordIndex": cell.get("baseWordIndex", column_index[column_id]),
+                    "parts": copy.deepcopy(cell.get("parts")) if isinstance(cell.get("parts"), list) else None,
                 }
                 grid_row.append(item)
                 indexed[(r, c)] = item
@@ -377,7 +385,7 @@ def _grid_tokens(grid: list[list[dict]]) -> list[list[list[str]]] | None:
         for item in row:
             value = item["value"]
             tokens = str(value).split() if isinstance(value, str) else []
-            if not tokens or len(tokens) > 2:
+            if not tokens or len(tokens) > 5:
                 return None
             token_row.append(tokens)
         tokens_grid.append(token_row)
@@ -385,8 +393,8 @@ def _grid_tokens(grid: list[list[dict]]) -> list[list[list[str]]] | None:
 
 
 def _roles_for(tokens: list[str]) -> list[str]:
-    if len(tokens) == 2 and tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS:
-        return ["pronoun", "verb"]
+    if len(tokens) >= 2 and tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS:
+        return ["pronoun"] + ["verb"] * (len(tokens) - 1)
     return ["form"] * len(tokens)
 
 
@@ -397,19 +405,35 @@ def _transformation_base(base_word: str, reflexive: bool) -> str:
     return word
 
 
-def _build_parts(tokens, modes, *, grid_tokens, r, c, seed_kind, base_index, base_word=None):
+def _build_parts(tokens, modes, *, grid_tokens, r, c, seed_kind, base_index, base_word=None, source_parts=None):
     parts = []
     roles = _roles_for(tokens)
     for index, token in enumerate(tokens):
         mode = modes[index]
-        part: dict = {"index": index, "role": roles[index], "value": token, "mode": mode}
+        # Preserve the source template's per-part role/baseWord when the
+        # source slot carried parts (compound cells: auxiliary part baseWord
+        # differs from the participle part's) — derivation must not collapse
+        # every transformation part onto the column base word.
+        src = (
+            source_parts[index]
+            if isinstance(source_parts, list) and index < len(source_parts)
+            and isinstance(source_parts[index], dict)
+            else {}
+        )
+        part: dict = {
+            "index": index,
+            "role": src.get("role") or roles[index],
+            "value": token,
+            "mode": mode,
+        }
+        part_base_word = src.get("baseWord") or base_word
         if mode == "selection":
             candidates = [
                 grid_tokens[other_r][c][index]
                 for other_r in range(len(grid_tokens))
                 if other_r != r and len(grid_tokens[other_r][c]) > index
             ]
-            if roles[index] == "pronoun":
+            if part["role"] == "pronoun":
                 candidates += sorted(_DERIVE_REFLEXIVE_PRONOUNS)
             options = _part_options(token, candidates, f"{seed_kind}|{r}|{c}|{index}")
             if len(options) < 2:
@@ -417,8 +441,8 @@ def _build_parts(tokens, modes, *, grid_tokens, r, c, seed_kind, base_index, bas
             part["options"] = options
         else:
             part["baseWordIndex"] = base_index
-            if base_word:
-                part["baseWord"] = base_word
+            if part_base_word:
+                part["baseWord"] = part_base_word
         parts.append(part)
     return parts
 
@@ -479,24 +503,31 @@ def derive_grid_example(source_example: dict, kind: str, source_kind: str | None
     if tokens_grid is None:
         return None
     if kind == "wordTransformation" and any(
-        len(tokens) == 2 and tokens[0].casefold() not in _DERIVE_REFLEXIVE_PRONOUNS
+        len(tokens) > 1 and tokens[0].casefold() not in _DERIVE_REFLEXIVE_PRONOUNS
         for row in tokens_grid for tokens in row
     ):
         return None
-    # Reflexive two-word cells decompose by part: kinds aligns with parts
-    # (pronoun part, verb part), not with whole-phrase slots.
+    # Reflexive/compound multiword cells decompose by part: kinds aligns
+    # with parts (pronoun part first, then one slot per remaining part),
+    # not with whole-phrase slots. Covers two-word pronoun+verb and
+    # three-word pronoun+auxiliary+participle forms.
     token_counts = {len(tokens) for row in tokens_grid for tokens in row}
-    reflexive_mixed = token_counts == {2} and all(
-        tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS
-        for row in tokens_grid for tokens in row
+    reflexive_mixed = (
+        len(token_counts) == 1
+        and next(iter(token_counts)) >= 2
+        and all(
+            tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS
+            for row in tokens_grid for tokens in row
+        )
     )
-    if token_counts - {1, 2} or len(token_counts) > 1:
+    if len(token_counts) > 1:
         return None
     if reflexive_mixed:
+        part_count = next(iter(token_counts))
         mixed_kinds = (
-            ["variantSelection", "variantSelection"]
+            ["variantSelection"] * part_count
             if kind == "variantSelection"
-            else ["variantSelection", "wordTransformation"]
+            else ["variantSelection"] + ["wordTransformation"] * (part_count - 1)
         )
         cells_2d = []
         for r, row in enumerate(source["grid"]):
@@ -505,9 +536,10 @@ def derive_grid_example(source_example: dict, kind: str, source_kind: str | None
                 tokens = tokens_grid[r][c]
                 base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
                 stem = _transformation_base(base_word_value, True)
-                modes = ["selection", "selection"] if kind == "variantSelection" else ["selection", "transformation"]
+                modes = ["selection"] * part_count if kind == "variantSelection" else ["selection"] + ["transformation"] * (part_count - 1)
                 all_parts = _build_parts(tokens, modes, grid_tokens=tokens_grid, r=r, c=c,
-                                         seed_kind=kind, base_index=item["baseWordIndex"], base_word=stem)
+                                         seed_kind=kind, base_index=item["baseWordIndex"], base_word=stem,
+                                         source_parts=item.get("parts"))
                 if all_parts is None:
                     return None
                 slots = []
@@ -596,13 +628,16 @@ def derive_combined_sentence_example(source_example: dict, source_kind: str | No
     tokens_grid = _grid_tokens(source["grid"])
     if tokens_grid is None:
         return None
-    if any(len(tokens) == 2 and tokens[0].casefold() not in _DERIVE_REFLEXIVE_PRONOUNS
+    if any(len(tokens) > 1 and tokens[0].casefold() not in _DERIVE_REFLEXIVE_PRONOUNS
            for row in tokens_grid for tokens in row):
         return None
-    if all(len(tokens) == 2 for row in tokens_grid for tokens in row):
+    _token_counts = {len(tokens) for row in tokens_grid for tokens in row}
+    if len(_token_counts) == 1 and next(iter(_token_counts)) >= 2:
         # Per-part mixed sentence blueprint: kinds align with parts
-        # (pronoun = variantSelection, verb = sentenceTransformation) and
-        # every slot sentence blanks both parts left-to-right.
+        # (pronoun = variantSelection, each remaining part =
+        # sentenceTransformation) and every slot sentence blanks all
+        # parts left-to-right. Covers pronoun+auxiliary+participle too.
+        part_count = next(iter(_token_counts))
         cells_2d = []
         sentences_out: list = []
         for r, row in enumerate(source["grid"]):
@@ -613,36 +648,46 @@ def derive_combined_sentence_example(source_example: dict, source_kind: str | No
                 tokens = tokens_grid[r][c]
                 base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
                 stem = _transformation_base(base_word_value, True)
-                all_parts = _build_parts(tokens, ["selection", "transformation"], grid_tokens=tokens_grid, r=r, c=c,
+                transform_modes = ["selection"] + ["transformation"] * (part_count - 1)
+                all_parts = _build_parts(tokens, transform_modes, grid_tokens=tokens_grid, r=r, c=c,
                                          seed_kind="sentenceTransformation", base_index=item["baseWordIndex"],
-                                         base_word=stem)
+                                         base_word=stem, source_parts=item.get("parts"))
                 if all_parts is None:
                     return None
-                select_parts = _build_parts(tokens, ["selection", "selection"], grid_tokens=tokens_grid, r=r, c=c,
+                select_parts = _build_parts(tokens, ["selection"] * part_count, grid_tokens=tokens_grid, r=r, c=c,
                                             seed_kind="variantSelection", base_index=item["baseWordIndex"],
-                                            base_word=stem)
+                                            base_word=stem, source_parts=item.get("parts"))
                 if select_parts is None:
                     return None
-                # One common sentence per cell at table level; both part
-                # slots reference it by sentenceIndex (both blanks inside).
+                # One common sentence per cell at table level; every part
+                # slot references it by sentenceIndex (all blanks inside).
                 shared_sentence = _both_blanks_sentence(item["sentence"], tokens, f"blank-{r}-{c}")
                 if shared_sentence is None:
                     return None
                 sentence_index = len(sentences_out)
                 sentences_out.append(shared_sentence)
-                pronoun_part = {**all_parts[0], "index": 0}
-                verb_part = {**all_parts[1], "index": 0}
-                slot_v = {"kind": "variantSelection", "value": tokens[0],
-                          "baseWordIndex": item["baseWordIndex"], "parts": [{**select_parts[0], "index": 0}],
-                          "sentenceIndex": sentence_index}
-                slot_t = {"kind": "sentenceTransformation", "value": tokens[1],
-                          "baseWordIndex": item["baseWordIndex"], "parts": [verb_part], "sentenceIndex": sentence_index}
-                cell: dict = {"value": list(tokens), "slots": [slot_v, slot_t]}
+                slots = [{
+                    "kind": "variantSelection", "value": tokens[0],
+                    "baseWordIndex": item["baseWordIndex"], "parts": [{**select_parts[0], "index": 0}],
+                    "sentenceIndex": sentence_index,
+                }]
+                for part_index in range(1, part_count):
+                    slots.append({
+                        "kind": "sentenceTransformation", "value": tokens[part_index],
+                        "baseWordIndex": item["baseWordIndex"],
+                        "parts": [{**all_parts[part_index], "index": 0}],
+                        "sentenceIndex": sentence_index,
+                    })
+                cell: dict = {"value": list(tokens), "slots": slots}
                 if item["translation"]:
                     cell["translation"] = item["translation"]
                 cell_row.append(cell)
             cells_2d.append(cell_row)
-        return _nested_table(source, ["variantSelection", "sentenceTransformation"], cells_2d, sentences_out)
+        return _nested_table(
+            source,
+            ["variantSelection"] + ["sentenceTransformation"] * (part_count - 1),
+            cells_2d, sentences_out,
+        )
 
     cells_2d = []
     sentences_out: list = []
@@ -652,14 +697,16 @@ def derive_combined_sentence_example(source_example: dict, source_kind: str | No
             if item["sentence"] is None:
                 return None
             tokens = tokens_grid[r][c]
-            reflexive = len(tokens) == 2
+            reflexive = len(tokens) >= 2 and tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS
             transform_modes = ["selection" if reflexive and i == 0 else "transformation" for i in range(len(tokens))]
             base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
             transform_parts = _build_parts(tokens, transform_modes, grid_tokens=tokens_grid, r=r, c=c,
                                            seed_kind="sentenceTransformation", base_index=item["baseWordIndex"],
-                                           base_word=_transformation_base(base_word_value, reflexive))
+                                           base_word=_transformation_base(base_word_value, reflexive),
+                                           source_parts=item.get("parts"))
             select_parts = _build_parts(tokens, ["selection"] * len(tokens), grid_tokens=tokens_grid, r=r, c=c,
-                                        seed_kind="variantSelection", base_index=item["baseWordIndex"])
+                                        seed_kind="variantSelection", base_index=item["baseWordIndex"],
+                                        source_parts=item.get("parts"))
             if transform_parts is None or select_parts is None:
                 return None
             # One common sentence per cell at table level; both whole-form
@@ -785,11 +832,13 @@ def nest_grid_example(source_example: dict, source_kind: str | None = None) -> d
         for c, item in enumerate(row):
             tokens = tokens_grid[r][c]
             roles = _roles_for(tokens)
-            reflexive = len(tokens) == 2 and tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS
+            reflexive = len(tokens) >= 2 and tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS
             base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
             stem = _transformation_base(base_word_value, reflexive)
+            source_parts = item.get("parts") if isinstance(item.get("parts"), list) else []
             nest_parts = []
             for i, token in enumerate(tokens):
+                src = source_parts[i] if i < len(source_parts) and isinstance(source_parts[i], dict) else {}
                 if reflexive and i == 0:
                     nest_parts.append({
                         "index": i, "role": "pronoun", "value": token, "mode": "selection",
@@ -797,8 +846,9 @@ def nest_grid_example(source_example: dict, source_kind: str | None = None) -> d
                     })
                 else:
                     nest_parts.append({
-                        "index": i, "role": roles[i], "value": token, "mode": "transformation",
-                        "baseWordIndex": item["baseWordIndex"], "baseWord": stem,
+                        "index": i, "role": src.get("role") or roles[i], "value": token,
+                        "mode": src.get("mode") or "transformation",
+                        "baseWordIndex": item["baseWordIndex"], "baseWord": src.get("baseWord") or stem,
                     })
             slot = {
                 "kind": "table",

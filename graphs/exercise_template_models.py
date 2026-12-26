@@ -131,6 +131,52 @@ def _check_reflexive_phrase(value: str, base_word: object, row_label: object, *,
         )
 
 
+def _decomposed_value_ok(value: object, parts: object) -> bool:
+    """True when a multiword value is fully decomposed into one-word parts
+    whose values join (in order) to the value — the structural requirement
+    for compound cells beyond two words (e.g. pronoun + auxiliary +
+    participle: "me habré levantado")."""
+    if not isinstance(value, str) or not isinstance(parts, list) or not parts:
+        return False
+    part_values = [
+        part.get("value") if isinstance(part, dict) else None for part in parts
+    ]
+    return (
+        all(isinstance(v, str) and len(v.split()) == 1 for v in part_values)
+        and " ".join(v.strip() for v in part_values if isinstance(v, str)) == value.strip()
+        and len(parts) == len(value.split())
+    )
+
+
+def _check_compound_phrase(value: str, base_word: object, row_label: object, parts: object) -> None:
+    """Validate a generated multiword transformation target.
+
+    Decomposed targets (2-5 one-word parts with explicit modes, joined to
+    the value) are compound constructions: pronoun+verb, auxiliary+
+    participle/gerund, or pronoun+auxiliary+participle. When the first
+    part is a pronoun selection, its token must match the row person.
+    Undecomposed multiword targets keep the strict reflexive-only rule.
+    """
+    tokens = [token.strip(".,:;!?()").casefold() for token in value.split()]
+    if _decomposed_value_ok(value, parts):
+        first = parts[0] if isinstance(parts, list) and parts else {}
+        if isinstance(first, dict) and first.get("role") == "pronoun":
+            groups = _person_groups(str(row_label or ""))
+            if len(groups) != 1:
+                raise ValueError(
+                    "A compound reflexive form needs a row label naming exactly "
+                    "one person so the pronoun part can be checked"
+                )
+            expected = _REFLEXIVE_PRONOUN_BY_PERSON[next(iter(groups))]
+            if tokens[0] != expected:
+                raise ValueError(
+                    f"Reflexive pronoun {tokens[0]!r} does not match the person in row "
+                    f"label {row_label!r} (expected {expected!r})"
+                )
+        return
+    _check_reflexive_phrase(value, base_word, row_label)
+
+
 def _validate_cell_parts(cell: dict, *, require_mode: bool = False) -> None:
     """Validate an optional decomposed cell: parts joined must equal the cell value.
 
@@ -236,6 +282,40 @@ def mixed_kind_label(kinds: object, cells: object = None, blueprint_text: object
         if not named and not _has_per_part_repetition(cells, len(kinds)):
             return None
     return f"mixed ({' + '.join(str(kind) for kind in kinds)})"
+
+
+def mixed_parts_label(table: object) -> str | None:
+    """Display name for a cell whose parts mix practice modes, e.g.
+    'mixed (selection + transformation + transformation)' for
+    'me habré levantado' (pick the pronoun, produce the auxiliary form,
+    produce the participle). Taken from the first cell/slot carrying at
+    least two parts; uniform-mode parts are not mixed."""
+    if not isinstance(table, dict):
+        return None
+    cells = table.get("cells")
+    candidates: list[dict] = []
+    if isinstance(cells, list):
+        for row in cells:
+            if isinstance(row, list):
+                for cell in row:
+                    if isinstance(cell, dict):
+                        candidates.append(cell)
+                        for slot in cell.get("slots") or []:
+                            if isinstance(slot, dict):
+                                candidates.append(slot)
+            elif isinstance(row, dict):
+                candidates.append(row)
+    for candidate in candidates:
+        parts = candidate.get("parts")
+        if not isinstance(parts, list) or len(parts) < 2:
+            continue
+        modes = [
+            str(part.get("mode")) for part in parts
+            if isinstance(part, dict) and part.get("mode") in {"selection", "transformation"}
+        ]
+        if len(modes) == len(parts) and len(set(modes)) > 1:
+            return f"mixed ({' + '.join(modes)})"
+    return None
 
 
 def _is_nested_cells(cells: object) -> bool:
@@ -376,8 +456,17 @@ def _validate_nested_table(table: dict) -> None:
                 if slot.get("kind") != kinds[slot_index]:
                     raise ValueError("Nested cell slot kind must match table.kinds at its index")
                 value = values[slot_index]
-                if not isinstance(value, str) or not value.strip() or len(value.split()) > 2:
-                    raise ValueError("Each nested slot value must be at most two short words (one word form or a two-word reflexive form)")
+                if (
+                    not isinstance(value, str)
+                    or not value.strip()
+                    or len(value.split()) > 5
+                    or (len(value.split()) > 2 and not _decomposed_value_ok(value, slot.get("parts")))
+                ):
+                    raise ValueError(
+                        "Each nested slot value must be at most two short words, or a "
+                        "decomposed compound form of up to five one-word parts "
+                        "(for example pronoun + auxiliary + participle)"
+                    )
                 if "value" in slot and slot["value"] != value:
                     raise ValueError("Nested slot value must match the aligned cell value array entry")
                 base_index = slot.get("baseWordIndex")
@@ -525,9 +614,10 @@ class ExerciseBlueprint(StrictModel):
                         "Table cell values must be complete word forms, not stem chunks, fragments, "
                         "or stem-plus-ending assemblies; use real verbs as columns instead of a filler column"
                     )
-                if len(value.split()) > 2:
+                if len(value.split()) > 2 and not _decomposed_value_ok(value, pseudo.get("parts")):
                     raise ValueError(
-                        "Table cell values must be at most two short words (one word where possible); "
+                        "Table cell values must be at most two short words (one word where possible), "
+                        "or a decomposed compound form whose parts join to the value; "
                         "sentences belong in sentence exercises, not table cells"
                     )
                 if value.strip().endswith((".", "?", "!")) or "¿" in value or "¡" in value:
@@ -745,7 +835,7 @@ class ExerciseBlueprint(StrictModel):
                 if isinstance(value, str) and len(value.split()) > 1:
                     idx = pseudo.get("baseWordIndex")
                     base_word = base_words[idx] if isinstance(idx, int) and 0 <= idx < len(base_words) else None
-                    _check_reflexive_phrase(value, base_word, row_labels.get(pseudo.get("rowId")))
+                    _check_compound_phrase(value, base_word, row_labels.get(pseudo.get("rowId")), pseudo.get("parts"))
 
         if self.kind in {"table", "wordTransformation"}:
             column_labels = [
@@ -819,10 +909,16 @@ class ExerciseBlueprint(StrictModel):
                 if "baseWordIndex" not in cell or not 0 <= cell["baseWordIndex"] < len(base_words):
                     raise ValueError("Every transformation cell needs a valid baseWordIndex")
                 target = cell.get("value")
-                if not isinstance(target, str) or not target.strip() or len(target.split()) > 2:
+                if (
+                    not isinstance(target, str)
+                    or not target.strip()
+                    or len(target.split()) > 5
+                    or (len(target.split()) > 2 and not _decomposed_value_ok(target, cell.get("parts")))
+                ):
                     raise ValueError(
-                        "A transformation target must be one word form, or the two-word "
-                        "reflexive form (pronoun plus verb); never a longer phrase"
+                        "A transformation target must be one word form, the two-word "
+                        "reflexive form (pronoun plus verb), or a decomposed compound "
+                        "form whose parts join to the value; never an undecomposed phrase"
                     )
                 if self.kind == "wordTransformation" and "sentence" in cell:
                     raise ValueError("wordTransformation must transform a word only; it cannot contain a sentence")
@@ -849,8 +945,11 @@ class ExerciseBlueprint(StrictModel):
                     raise ValueError("Every variantSelection cell needs a valid baseWordIndex")
                 if not isinstance(base_words[cell["baseWordIndex"]], str):
                     raise ValueError("variantSelection baseWords must be single-word strings")
-                if not isinstance(cell.get("value"), str) or len(str(cell.get("value")).split()) > 2:
-                    raise ValueError("Each variantSelection cell value must be one word/form, or a two-word reflexive form")
+                if not isinstance(cell.get("value"), str) or len(str(cell.get("value")).split()) > 5 or (
+                    len(str(cell.get("value")).split()) > 2
+                    and not _decomposed_value_ok(cell.get("value"), cell.get("parts"))
+                ):
+                    raise ValueError("Each variantSelection cell value must be one word/form, a two-word reflexive form, or a decomposed compound form")
                 if "sentence" in cell:
                     blanks = [segment for segment in cell.get("sentence", []) if segment.get("kind") == "blank"]
                     parts = cell.get("parts")

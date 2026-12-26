@@ -37,9 +37,65 @@ def chosen_triples(task) -> list[dict]:
     return list(review.get("chosen") or [])
 
 
+def task_paradigms_generated(task) -> bool:
+    """True iff a completed paradigm-ensure report is stored on this task.
+
+    Definition (split steps 4/5): `details.paradigm_ensure` is a non-empty
+    report for at least one rule and is not `partial`. The streamed ensure
+    persists `partial: True` after every finished rule and replaces it
+    with the full report on completion; a run crashed mid-stream therefore
+    stays `partial` and does not make the word exercise-eligible.
+    """
+    details = getattr(task, "details", None) or {}
+    report = details.get("paradigm_ensure")
+    if not isinstance(report, dict) or not report or report.get("partial"):
+        return False
+    totals = report.get("totals") or {}
+    return bool(report.get("rules")) or int(totals.get("rules") or 0) > 0
+
+
+def word_paradigms_generated(db: Session, word_id) -> bool:
+    """Per-word step-5 eligibility: paradigms already generated for the word
+    (completed report on its latest task; see task_paradigms_generated)."""
+    from models.word_tasks import WordTask
+
+    task = (
+        db.query(WordTask)
+        .filter_by(base_word_id=word_id)
+        .order_by(WordTask.updated_at.desc())
+        .first()
+    )
+    return task_paradigms_generated(task) if task else False
+
+
+def paradigms_generated_map(db: Session, word_ids) -> dict:
+    """Batch version of word_paradigms_generated: one query for the latest
+    task per word, keyed by word id (missing words map to False)."""
+    from models.word_tasks import WordTask
+
+    ids = list(dict.fromkeys(word_ids))
+    result: dict = {wid: False for wid in ids}
+    if not ids:
+        return result
+    seen: set = set()
+    tasks = (
+        db.query(WordTask)
+        .filter(WordTask.base_word_id.in_(ids))
+        .order_by(WordTask.updated_at.desc())
+        .all()
+    )
+    for task in tasks:
+        if task.base_word_id in seen:
+            continue
+        seen.add(task.base_word_id)
+        result[task.base_word_id] = task_paradigms_generated(task)
+    return result
+
+
 def eligible_generation_words(db: Session) -> list[dict]:
-    """Words that passed step 3 and may enter step 4 (generation): confirmed
-    words whose task captured non-empty suitability choices at Confirm."""
+    """Words that passed step 3 (steps 4/5 picker source): confirmed words
+    whose task captured non-empty suitability choices at Confirm. Each row
+    carries `paradigms_generated`/`exercise_eligible` for the step-5 gate."""
     from models.word_categories import WordCategory
     from models.word_tasks import WordTask
 
@@ -190,6 +246,12 @@ def eligible_generation_words(db: Session) -> list[dict]:
                 "drafts_count": status_counts.get("draft", 0),
                 "approved_count": status_counts.get("approved", 0),
                 "paradigm_ensure": (task.details or {}).get("paradigm_ensure"),
+                # Step 5 (exercises) is gated per word on this flag: a
+                # completed (non-partial) paradigm-ensure report on the
+                # word's latest chosen task. Cheap: read from the report
+                # already loaded above, no extra queries.
+                "paradigms_generated": task_paradigms_generated(task),
+                "exercise_eligible": task_paradigms_generated(task),
                 "generated_forms": generated_forms,
             }
         )
@@ -273,6 +335,21 @@ def _rule_is_multiword_construction(db: Session, rule_id) -> bool:
             for cell in cell_column:
                 if not isinstance(cell, dict):
                     continue
+                # Multi-element cell value list whose slots carry distinct
+                # part roles (verb + participle, pronoun + auxiliary +
+                # participle): one compound cell decomposed per part, not
+                # packed independent items (same role throughout).
+                cell_values = cell.get("value")
+                if isinstance(cell_values, list) and len(cell_values) > 1:
+                    part_roles = {
+                        part.get("role")
+                        for slot in cell.get("slots") or []
+                        if isinstance(slot, dict)
+                        for part in slot.get("parts") or []
+                        if isinstance(part, dict) and part.get("role")
+                    }
+                    if len(part_roles) >= 2:
+                        return True
                 for slot in cell.get("slots") or []:
                     if not isinstance(slot, dict):
                         continue
@@ -349,12 +426,44 @@ def multiword_part_templates(db: Session, rule_id) -> list[dict]:
     return []
 
 
+# Segment aliases collapsing label variants of the same person group to one
+# representative segment: 'nosotros/nosotras' ~ 'nosotros', standalone
+# 'Usted' ~ 'Él/Ella/Usted' ~ 'él', 'Ustedes' ~ 'ellos/ellas/ustedes'.
+# Structural label normalization only — no form/morphology knowledge.
+_PERSON_SEGMENT_ALIASES = {
+    "él": "él",
+    "ella": "él",
+    "usted": "él",
+    "ellos": "ellos",
+    "ellas": "ellos",
+    "ustedes": "ellos",
+    "nosotros": "nosotros",
+    "nosotras": "nosotros",
+    "vosotros": "vosotros",
+    "vosotras": "vosotros",
+    "he": "he",
+    "she": "he",
+    "it": "he",
+}
+
+
 def person_key(label: str) -> str:
-    """Canonical person key across rule label variants:
-    'Él/Ella/Usted' ~ 'Él/Ella', negated 'Yo, no' -> 'Yo'."""
+    """Canonical person key across rule label variants, segment-aware:
+    'Él/Ella/Usted' ~ 'Él/Ella' ~ 'Usted' -> 'él'; 'nosotros/nosotras' ~
+    'nosotros'; 'ellos/ellas/ustedes' ~ 'Ellos'; negated 'Yo, no' -> 'Yo'.
+    Segments are canonicalized via _PERSON_SEGMENT_ALIASES and de-duplicated,
+    so a combined label collapses to the same key as any of its variants."""
     key = (label or "").strip().casefold()
     key = key.replace(", no", "").strip()
-    return key.replace("él/ella/usted", "él/ella")
+    canonical: list[str] = []
+    for segment in key.split("/"):
+        segment = segment.strip()
+        if not segment:
+            continue
+        segment = _PERSON_SEGMENT_ALIASES.get(segment, segment)
+        if segment not in canonical:
+            canonical.append(segment)
+    return "/".join(canonical)
 
 
 def _find_aux_rule(db: Session, aux_text: str, compound_rule):
@@ -651,7 +760,12 @@ def clitic_for_label(decomp: dict | None, row_label: str | None) -> str | None:
     of the label's segments."""
     if not decomp:
         return None
-    mapping = decomp.get("clitic_by_label") or {}
+    # Canonicalize stored keys too: decompositions persisted under an
+    # older person_key ('él/ella') must match the current canonical key
+    # ('él'), and raw agent keys may use short variants ('Ellos').
+    mapping: dict[str, str] = {}
+    for stored_key, token in (decomp.get("clitic_by_label") or {}).items():
+        mapping.setdefault(person_key(str(stored_key)), token)
     key = person_key(row_label or "")
     if key in mapping:
         return mapping[key]
@@ -784,7 +898,13 @@ def find_stem_form(db: Session, stem_word: BaseWord, compound_rule_name: str, ro
             .filter(WordForm.word_rule_assignment_id == assignment.id)
             .all()
         )
-        match = next((f for f, r in forms if person_key(r.label) == wanted), None)
+        # Exact label wins within the assignment; canonical (segment-aware)
+        # person_key equality is the fallback for label variants such as
+        # stem-rule 'nosotros' vs compound-rule 'nosotros/nosotras'.
+        match = next(
+            (f for f, r in forms if (r.label or "").strip().casefold() == (row_label or "").strip().casefold()),
+            None,
+        ) or next((f for f, r in forms if person_key(r.label) == wanted), None)
         if match is None:
             continue
         rule_tokens = {

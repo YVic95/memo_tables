@@ -90,3 +90,6 @@
 .word-ingestion .wi-confirm h3{margin:0 0 6px;font-size:14px}
 .word-ingestion #wiTab-open_class_words .actions{margin-bottom:14px}
 .word-ingestion #wiTab-open_class_words #wiWordStages{margin-top:4px}
+.word-ingestion .wi-exercise-detail{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:12px;background:#fbfcfe}
+.word-ingestion .wi-exercise-cell-parts{margin-top:4px;font-size:12px;color:var(--muted)}
+.word-ingestion .wi-exercise-cell-parts b{color:var(--ink)}

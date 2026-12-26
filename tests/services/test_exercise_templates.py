@@ -339,6 +339,39 @@ def test_derive_word_transformation_reflexive_hybrid_parts():
     assert derived_variant["table"]["cells"][1][0]["value"] == ["nos", "lavamos"]
 
 
+def test_derive_word_transformation_three_part_compound_mixed():
+    """Pronoun + auxiliary + participle grids derive per-part slots with
+    mixed modes (selection + transformation + transformation)."""
+    source = {"table": {
+        "rows": [{"id": "r1", "label": "yo", "translation": "I"},
+                 {"id": "r2", "label": "nosotros", "translation": "we"}],
+        "columns": [{"id": "c1", "label": "levantarse", "translation": "to get up"}],
+        "cells": [
+            {"rowId": "r1", "columnId": "c1", "value": "me habré levantado", "baseWordIndex": 0},
+            {"rowId": "r2", "columnId": "c1", "value": "nos habremos levantado", "baseWordIndex": 0},
+        ],
+        "baseWords": ["levantarse"],
+    }}
+    derived = derive_grid_example(source, "wordTransformation")
+    assert derived["table"]["kinds"] == [
+        "variantSelection", "wordTransformation", "wordTransformation",
+    ]
+    cell = derived["table"]["cells"][1][0]
+    assert cell["value"] == ["nos", "habremos", "levantado"]
+    slots = cell["slots"]
+    assert [slot["kind"] for slot in slots] == [
+        "variantSelection", "wordTransformation", "wordTransformation",
+    ]
+    assert [slot["parts"][0]["mode"] for slot in slots] == [
+        "selection", "transformation", "transformation",
+    ]
+    assert slots[0]["parts"][0]["role"] == "pronoun"
+    assert "nos" in slots[0]["parts"][0]["options"]
+    # variantSelection derivation needs distinct options per part sampled
+    # from other rows; the participle token is invariant across rows, so
+    # it correctly declines (None) instead of inventing options.
+
+
 def test_derive_combined_sentence_from_nested_single_slot_source():
     source = {"table": {
         "rows": [{"id": "r1", "label": "yo", "translation": "I"},

@@ -17,9 +17,10 @@ class TestSequenceGate:
             "table_creation",
             "closed_class_inventories",
             "open_class_words",
-            "generation",
+            "paradigms",
+            "exercises",
         ]
-        assert [s["unlocked"] for s in status] == [True, False, False, False]
+        assert [s["unlocked"] for s in status] == [True, False, False, False, False]
         assert all(s["status"] == "pending" for s in status)
 
     def test_completion_unlocks_next_step_only(self, db_session):
@@ -44,14 +45,20 @@ class TestSequenceGate:
         assert is_step_unlocked(db_session, "closed_class_inventories") is False
         assert is_step_unlocked(db_session, "open_class_words") is False
 
-    def test_generation_unlocks_through_endless_open_class_words(self, db_session):
+    def test_paradigms_and_exercises_unlock_through_endless_steps(self, db_session):
         complete_step(db_session, "table_creation")
         complete_step(db_session, "closed_class_inventories")
-        # Step 3 is endless (never "done"), yet step 4 must unlock through it.
+        # Steps 3-4 are endless (never "done"), yet steps 4-5 must unlock
+        # through them. Per-word gates are enforced in the router.
         assert is_step_unlocked(db_session, "open_class_words") is True
-        assert is_step_unlocked(db_session, "generation") is True
+        assert is_step_unlocked(db_session, "paradigms") is True
+        assert is_step_unlocked(db_session, "exercises") is True
+        rows = {s["step_key"]: s for s in get_sequence_status(db_session)}
+        assert rows["paradigms"]["done"] is False
+        assert rows["exercises"]["done"] is False
         reset_step(db_session, "closed_class_inventories")
-        assert is_step_unlocked(db_session, "generation") is False
+        assert is_step_unlocked(db_session, "paradigms") is False
+        assert is_step_unlocked(db_session, "exercises") is False
 
     def test_unknown_step_rejected(self, db_session):
         with pytest.raises(ValueError):

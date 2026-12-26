@@ -2,10 +2,13 @@
 
 Order: (1) table-creation pipeline over all exercise templates, (2)
 closed-class inventories on UI-1, (3) individual open-class words on UI-2,
-(4) Phase-3 generation (paradigm ensure + draft exercises) over words that
-already passed step 3. Steps 3-4 are endless by design (they never
-"complete"); step 4 unlocks through step 3 once steps 1-2 are done, and its
-per-word eligibility is gated on captured suitability choices.
+(4) Phase-3 paradigms (paradigm ensure) and (5) Phase-3 exercises (draft
+table exercises + whole-draft preview/approve), both over words that
+already passed step 3. Steps 3-5 are endless by design (they never
+"complete"); step 4 unlocks through step 3 and step 5 through step 4 once
+steps 1-2 are done. Per-word eligibility is gated separately: paradigms
+need captured suitability choices; exercises additionally need that word's
+paradigms already generated.
 Completion is persisted here (not UI-only) so locks survive reloads; an
 admin override counts as completion for unlocking, with by/at recorded.
 """
@@ -31,12 +34,14 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-# Ordered gate keys (plan §12 Q10 steps 1-3 + Phase 3 generation step 4).
+# Ordered gate keys (plan §12 Q10 steps 1-3 + Phase 3 steps 4-5, split
+# from the former combined "generation" step).
 SEQUENCE_STEPS = (
     "table_creation",
     "closed_class_inventories",
     "open_class_words",
-    "generation",
+    "paradigms",
+    "exercises",
 )
 SEQUENCE_STEP_STATUSES = ("pending", "completed", "overridden")
 
@@ -64,7 +69,7 @@ class WordIngestionSequenceStep(Base):
     __table_args__ = (
         UniqueConstraint("step_key", name="uq_word_ingestion_sequence_steps_key"),
         CheckConstraint(
-            "step_key IN ('table_creation', 'closed_class_inventories', 'open_class_words', 'generation')",
+            "step_key IN ('table_creation', 'closed_class_inventories', 'open_class_words', 'paradigms', 'exercises')",
             name="ck_word_ingestion_sequence_steps_key_valid",
         ),
         CheckConstraint(

@@ -48,12 +48,15 @@ from services.word_paradigm_ensure import (
     eligible_generation_words,
     ensure_word_paradigms,
     iter_ensure_word_paradigms,
+    word_paradigms_generated,
     _totals as _ensure_totals,
 )
 from crud.word_ingestion_sequence import is_step_unlocked
 from services.exercise_writer import (
     approve_exercises,
     approve_word_drafts,
+    get_word_exercise_detail,
+    list_word_exercises,
     write_chosen_table_exercises,
     write_table_exercise,
 )
@@ -332,6 +335,11 @@ def _sequence_payload(db: DB, user: Admin) -> dict:
             details=inv_gate,
         )
         steps = get_sequence_status(db)
+    # Steps 4-5 gates derive from the same eligible-words list (one call:
+    # eligible_generation_words is the expensive part of this payload).
+    eligible_words = eligible_generation_words(db)
+    paradigms_gate = _paradigms_gate(eligible_words)
+    exercises_gate = _exercises_gate(eligible_words)
     for step in steps:
         if step["step_key"] == "table_creation":
             step["can_proceed"] = bool(gate["satisfied"] and not step["done"])
@@ -347,11 +355,10 @@ def _sequence_payload(db: DB, user: Admin) -> dict:
                 else inv_gate["blocking_reason"] or "locked by previous step"
             )
             step["gate"] = inv_gate
-        elif step["step_key"] == "generation":
-            gen_gate = _generation_gate(db)
-            step["gate"] = gen_gate
+        elif step["step_key"] == "paradigms":
+            step["gate"] = paradigms_gate
             step["can_proceed"] = bool(
-                gen_gate["satisfied"] and step["unlocked"] and not step["done"]
+                paradigms_gate["satisfied"] and step["unlocked"] and not step["done"]
             )
             step["blocking_reason"] = (
                 None
@@ -359,18 +366,36 @@ def _sequence_payload(db: DB, user: Admin) -> dict:
                 else (
                     "locked by previous step"
                     if not step["unlocked"]
-                    else gen_gate["blocking_reason"]
+                    else paradigms_gate["blocking_reason"]
                 )
             )
+        elif step["step_key"] == "exercises":
+            step["gate"] = exercises_gate
+            gated_unlocked = bool(step["unlocked"] and exercises_gate["satisfied"])
+            step["can_proceed"] = bool(
+                gated_unlocked and not step["done"]
+            )
+            step["blocking_reason"] = (
+                None
+                if step["done"] or step["can_proceed"]
+                else (
+                    "locked by previous step"
+                    if not step["unlocked"]
+                    else exercises_gate["blocking_reason"]
+                )
+            )
+            # Step 5 is endless (unlocks through step 4), but its tab stays
+            # locked until at least one word has paradigms generated; the
+            # per-word gate in the endpoints below is the real enforcement.
+            step["unlocked"] = bool(step["done"] or gated_unlocked)
         else:
             step["can_proceed"] = bool(step["unlocked"] and not step["done"])
             step["blocking_reason"] = None if step["can_proceed"] or step["done"] else "locked by previous step"
     return {"steps": _jsonable_steps(steps)}
 
 
-def _generation_gate(db: Session) -> dict:
+def _paradigms_gate(eligible: list[dict]) -> dict:
     """Step 4 gate: at least one word passed step 3 with captured choices."""
-    eligible = eligible_generation_words(db)
     if eligible:
         return {"satisfied": True, "blocking_reason": None, "eligible_count": len(eligible)}
     return {
@@ -380,11 +405,60 @@ def _generation_gate(db: Session) -> dict:
     }
 
 
-def _require_generation_unlocked(db: Session) -> None:
-    if not is_step_unlocked(db, "generation"):
+def _exercises_gate(eligible: list[dict]) -> dict:
+    """Step 5 gate: at least one eligible word has paradigms already
+    generated (completed, non-partial paradigm-ensure report)."""
+    count = sum(1 for w in eligible if w.get("paradigms_generated"))
+    if count:
+        return {
+            "satisfied": True,
+            "blocking_reason": None,
+            "eligible_count": len(eligible),
+            "paradigm_generated_count": count,
+        }
+    return {
+        "satisfied": False,
+        "blocking_reason": (
+            "no word with generated paradigms yet — generate paradigms for "
+            "a word in step 4 (Paradigms) first"
+        ),
+        "eligible_count": len(eligible),
+        "paradigm_generated_count": 0,
+    }
+
+
+# Back-compat alias for the former combined step-4 gate name.
+def _generation_gate(db: Session) -> dict:
+    return _paradigms_gate(eligible_generation_words(db))
+
+
+def _require_paradigms_unlocked(db: Session) -> None:
+    if not is_step_unlocked(db, "paradigms"):
         raise HTTPException(
             status_code=422,
-            detail="generation step is locked: complete steps 1-2 first (see sequence status)",
+            detail="paradigms step (step 4) is locked: complete steps 1-2 first (see sequence status)",
+        )
+
+
+def _require_exercises_unlocked(db: Session) -> None:
+    if not is_step_unlocked(db, "exercises"):
+        raise HTTPException(
+            status_code=422,
+            detail="exercises step (step 5) is locked: complete steps 1-2 first (see sequence status)",
+        )
+
+
+def _require_word_paradigms_generated(db: Session, word: BaseWord) -> None:
+    """Per-word step-5 gate (global unlock alone is not enough): exercises
+    may be generated/approved only for words whose paradigms were already
+    generated in step 4."""
+    if not word_paradigms_generated(db, word.id):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"paradigms not generated yet for {word.text!r} — "
+                "generate them in step 4 (Paradigms) first"
+            ),
         )
 
 
@@ -414,6 +488,23 @@ def sequence_complete(body: SequenceStepRequest, user: Admin, db: DB):
             raise HTTPException(
                 status_code=422,
                 detail=f"table_creation cannot proceed: {gate['blocking_reason']}",
+            )
+    # Steps 4-5 are endless (like step 3): manual completion follows the
+    # step-2 pattern — allowed only when the derived gate is satisfied
+    # (or as an explicit override).
+    if body.step_key == "paradigms" and not body.overridden:
+        gate4 = _paradigms_gate(eligible_generation_words(db))
+        if not gate4["satisfied"]:
+            raise HTTPException(
+                status_code=422,
+                detail=f"paradigms cannot proceed: {gate4['blocking_reason']}",
+            )
+    if body.step_key == "exercises" and not body.overridden:
+        gate5 = _exercises_gate(eligible_generation_words(db))
+        if not gate5["satisfied"]:
+            raise HTTPException(
+                status_code=422,
+                detail=f"exercises cannot proceed: {gate5['blocking_reason']}",
             )
     try:
         complete_step(
@@ -450,7 +541,10 @@ class WordConfirmRequest(BaseModel):
 
 @router.get("/api/admin/word-ingestion/phase3/words")
 def phase3_words(user: Admin, db: DB):
-    """Step-4 eligible words: passed step 3 with captured suitability choices."""
+    """Steps 4-5 picker source: passed step 3 with captured suitability
+    choices. Each row carries `paradigms_generated`/`exercise_eligible`;
+    the step-5 picker restricts to those flags. Keep this payload free of
+    per-exercise detail (whole-draft preview has its own endpoints)."""
     return {"words": eligible_generation_words(db)}
 
 
@@ -464,7 +558,7 @@ def ensure_word_paradigms_endpoint(
 ):
     """Phase 3 Step 6: assignments + paradigm forms for a confirmed word's
     admin-chosen rules. Report stored on the word's task details."""
-    _require_generation_unlocked(db)
+    _require_paradigms_unlocked(db)
     word = db.get(BaseWord, base_word_id)
     if word is None:
         raise HTTPException(status_code=404, detail="base word not found")
@@ -509,7 +603,7 @@ def ensure_paradigms_stream(base_word_id: uuid.UUID, body: EnsureParadigmsReques
     """SSE variant of ensure-paradigms: one `rule` event per finished rule
     (the run takes minutes — a word can have ~48 chosen rules × generative
     call each), then a terminal `done` with the full report."""
-    _require_generation_unlocked(db)
+    _require_paradigms_unlocked(db)
     word = db.get(BaseWord, base_word_id)
     if word is None:
         raise HTTPException(status_code=404, detail="base word not found")
@@ -592,13 +686,29 @@ def write_table_exercise_endpoint(
     base_word_id: uuid.UUID, body: WriteTableExerciseRequest, user: Admin, db: DB
 ):
     """Phase 3 Step 8 pilot: write/reuse one draft table exercise."""
-    _require_generation_unlocked(db)
+    _require_exercises_unlocked(db)
     word = db.get(BaseWord, base_word_id)
     if word is None:
         raise HTTPException(status_code=404, detail="base word not found")
+    _require_word_paradigms_generated(db, word)
     rule = db.get(GrammarRule, body.grammar_rule_id)
     if rule is None:
         raise HTTPException(status_code=404, detail="grammar rule not found")
+    sentence_generator = None
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate as _GRT
+
+    _tmpl = db.query(_GRT).filter_by(grammar_rule_id=rule.id).one_or_none()
+    _bps = ((_tmpl.template or {}).get("exercise_blueprints") or []) if _tmpl else []
+    _bp_kind = _bps[body.blueprint_index].get("kind") if 0 <= body.blueprint_index < len(_bps) else None
+    if _bp_kind in ("sentenceGapChoice", "sentenceGapLetters", "correctError", "sentenceTransformation", "variantSelection"):
+        from services.sentence_generation import make_generative_sentence_generator
+        from models.word_categories import WordCategory as _WordCategory
+
+        _lang = db.get(Language, word.language_id)
+        sentence_generator = make_generative_sentence_generator(
+            target_language_name=(_lang.name if _lang else "") or "the target language",
+            category_slugs=[c.slug for c in db.query(_WordCategory).all()],
+        )
     try:
         return write_table_exercise(
             db,
@@ -606,6 +716,7 @@ def write_table_exercise_endpoint(
             rule,
             blueprint_index=body.blueprint_index,
             step_id=body.step_id,
+            sentence_generator=sentence_generator,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -616,7 +727,7 @@ def write_table_exercise_endpoint(
 @router.post("/api/admin/word-ingestion/words/{base_word_id}/write-table-exercises")
 def write_chosen_table_exercises_endpoint(base_word_id: uuid.UUID, user: Admin, db: DB):
     """Phase 3 pilot batch: draft table exercise per chosen table triple."""
-    _require_generation_unlocked(db)
+    _require_exercises_unlocked(db)
     word = db.get(BaseWord, base_word_id)
     if word is None:
         raise HTTPException(status_code=404, detail="base word not found")
@@ -632,17 +743,61 @@ def write_chosen_table_exercises_endpoint(base_word_id: uuid.UUID, user: Admin, 
             status_code=422,
             detail="no suitability choices captured for this word (confirm it via UI-2 first)",
         )
-    return write_chosen_table_exercises(db, word, chosen)
+    _require_word_paradigms_generated(db, word)
+    sentence_generator = None
+    if any(c.get("kind") in ("sentenceGapChoice", "sentenceGapLetters", "correctError", "sentenceTransformation", "variantSelection") for c in chosen):
+        from services.sentence_generation import make_generative_sentence_generator
+
+        _lang = db.get(Language, word.language_id)
+        from models.word_categories import WordCategory as _WordCategory
+
+        sentence_generator = make_generative_sentence_generator(
+            target_language_name=(_lang.name if _lang else "") or "the target language",
+            category_slugs=[c.slug for c in db.query(_WordCategory).all()],
+        )
+    return write_chosen_table_exercises(
+        db, word, chosen, sentence_generator=sentence_generator
+    )
 
 
 @router.post("/api/admin/word-ingestion/words/{base_word_id}/approve-drafts")
 def approve_word_drafts_endpoint(base_word_id: uuid.UUID, user: Admin, db: DB):
     """Bulk-approve this word's draft table exercises."""
-    _require_generation_unlocked(db)
+    _require_exercises_unlocked(db)
     word = db.get(BaseWord, base_word_id)
     if word is None:
         raise HTTPException(status_code=404, detail="base word not found")
+    _require_word_paradigms_generated(db, word)
     return approve_word_drafts(db, word.id)
+
+
+@router.get("/api/admin/word-ingestion/words/{base_word_id}/exercises")
+def list_word_exercises_endpoint(base_word_id: uuid.UUID, user: Admin, db: DB):
+    """Step-5 whole-draft preview, list half: cheap summary rows (rule,
+    kind, status, cell count) for this word's exercises. Read-only, so no
+    per-word paradigms gate — generation/approval enforce it. Detail is
+    fetched lazily per exercise; keep /phase3/words free of draft detail."""
+    _require_exercises_unlocked(db)
+    word = db.get(BaseWord, base_word_id)
+    if word is None:
+        raise HTTPException(status_code=404, detail="base word not found")
+    return list_word_exercises(db, word)
+
+
+@router.get("/api/admin/word-ingestion/words/{base_word_id}/exercises/{exercise_id}")
+def get_word_exercise_detail_endpoint(
+    base_word_id: uuid.UUID, exercise_id: uuid.UUID, user: Admin, db: DB
+):
+    """Step-5 whole-draft preview, detail half: ordered rows x columns x
+    cell parts (part_index/role/value) for one exercise of this word."""
+    _require_exercises_unlocked(db)
+    word = db.get(BaseWord, base_word_id)
+    if word is None:
+        raise HTTPException(status_code=404, detail="base word not found")
+    try:
+        return get_word_exercise_detail(db, word, exercise_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 class ApproveExercisesRequest(BaseModel):
@@ -673,7 +828,23 @@ def word_categories(user: Admin, db: DB):
 
 @router.get("/api/admin/word-ingestion/queue")
 def word_queue(user: Admin, db: DB, limit: int = 100):
-    """Unfinished-work picker rows (plan §6 Step 0B), most-referenced first."""
+    """Unfinished-work picker rows (plan §6 Step 0B), most-referenced first.
+
+    Step-3 scope only: words whose paradigms were already generated
+    (Step 4 done) are excluded even though their confirm task stays
+    `partial` — they are past this step, not unfinished work for it.
+    Pending stubs and not-yet-generated partials remain."""
+    from services.word_paradigm_ensure import paradigms_generated_map
+
+    capped = max(1, min(limit, 500))
+    rows = list_queue(db, statuses=WORD_TASK_OPEN_STATUSES, limit=500)
+    generated = paradigms_generated_map(
+        db, [row["base_word"].id for row in rows]
+    )
+    rows = [
+        row for row in rows
+        if not generated.get(row["base_word"].id, False)
+    ][:capped]
     return {
         "queue": [
             {
@@ -688,11 +859,28 @@ def word_queue(user: Admin, db: DB, limit: int = 100):
                 "attempts": row["task"].attempts,
                 "reference_count": row["reference_count"],
             }
-            for row in list_queue(
-                db, statuses=WORD_TASK_OPEN_STATUSES, limit=max(1, min(limit, 500))
-            )
+            for row in rows
         ]
     }
+
+
+class ProcessStubsRequest(BaseModel):
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+@router.post("/api/admin/word-ingestion/queue/process-stubs")
+def process_stubs_endpoint(body: ProcessStubsRequest, user: Admin, db: DB):
+    """Batch-process pending sentence_stub tasks (plan §7.4): most-
+    referenced first, capped per run. Each stub runs the pipeline report
+    and is confirmed with accept-band choices only; failures stay queued
+    with a reason. This makes decider/generative calls per word."""
+    _require_paradigms_unlocked(db)
+    from services.stub_processing import process_sentence_stubs
+
+    try:
+        return process_sentence_stubs(db, limit=body.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.post("/api/admin/word-ingestion/confirm")

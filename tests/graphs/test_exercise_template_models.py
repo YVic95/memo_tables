@@ -9,6 +9,7 @@ from graphs.exercise_template_models import (
     ExerciseTemplateDocument,
     GeneratedBlueprintProposal,
     mixed_kind_label,
+    mixed_parts_label,
 )
 
 
@@ -335,7 +336,7 @@ def test_word_transformations_are_single_word_to_single_word():
 
     phrase_example = json.loads(json.dumps(example))
     phrase_example["table"]["cells"][0]["value"] = "yo hablo mucho"
-    with pytest.raises(ValidationError, match="two-word"):
+    with pytest.raises(ValidationError, match="at most two short words"):
         GeneratedBlueprintProposal.model_validate(
             _generated(kind="wordTransformation", example=phrase_example)
         ).blueprint.to_blueprint()
@@ -830,6 +831,73 @@ def test_generated_reflexive_pronoun_part_must_be_selection():
         GeneratedBlueprintProposal.model_validate(
             _generated(kind="wordTransformation", example=example)
         ).blueprint.to_blueprint()
+
+
+def _compound_reflexive_example(values_by_row):
+    """Nested wordTransformation grid: pronoun + auxiliary + participle."""
+    rows = [
+        {"id": f"r{i + 1}", "label": label, "translation": label}
+        for i, label in enumerate(["yo", "nosotros"])
+    ]
+    cells = []
+    for row, tokens in zip(rows, values_by_row):
+        pronoun, aux, participle = tokens.split()
+        cells.append([{
+            "value": [" ".join(tokens.split())],
+            "slots": [{
+                "kind": "wordTransformation", "value": " ".join(tokens.split()),
+                "baseWordIndex": 0,
+                "parts": [
+                    {"index": 0, "role": "pronoun", "value": pronoun, "mode": "selection",
+                     "options": ["me", "te", "se", "nos", "os"]},
+                    {"index": 1, "role": "verb", "value": aux, "mode": "transformation",
+                     "baseWordIndex": 0, "baseWord": "haber"},
+                    {"index": 2, "role": "participle", "value": participle, "mode": "transformation",
+                     "baseWordIndex": 0, "baseWord": "levantar"},
+                ],
+            }],
+        }])
+    return {"table": {
+        "baseWords": ["levantarse"],
+        "rows": rows,
+        "columns": [{"id": "c1", "label": "levantarse", "translation": "to get up"}],
+        "kinds": ["wordTransformation"],
+        "cells": cells,
+    }}
+
+
+def test_generated_compound_three_part_mixed_transformation_passes():
+    example = _compound_reflexive_example(["me habré levantado", "nos habremos levantado"])
+    blueprint = GeneratedBlueprintProposal.model_validate(
+        _generated(kind="wordTransformation", example=example)
+    ).blueprint.to_blueprint()
+    cell = blueprint.example["table"]["cells"][0][0]
+    assert cell["value"] == ["me habré levantado"]
+    assert [p["mode"] for p in cell["slots"][0]["parts"]] == [
+        "selection", "transformation", "transformation",
+    ]
+    assert mixed_parts_label(blueprint.example["table"]) == (
+        "mixed (selection + transformation + transformation)"
+    )
+
+
+def test_generated_compound_three_part_pronoun_must_match_row_person():
+    example = _compound_reflexive_example(["nos habremos levantado", "me habré levantado"])
+    with pytest.raises(ValueError, match="does not match the person"):
+        GeneratedBlueprintProposal.model_validate(
+            _generated(kind="wordTransformation", example=example)
+        ).blueprint.to_blueprint()
+
+
+def test_mixed_parts_label_none_for_uniform_modes():
+    example = _compound_reflexive_example(["me habré levantado", "nos habremos levantado"])
+    for row in example["table"]["cells"]:
+        for part in row[0]["slots"][0]["parts"]:
+            part["mode"] = "transformation"
+            part.pop("options", None)
+    assert mixed_parts_label(example["table"]) is None
+    assert mixed_parts_label(None) is None
+    assert mixed_parts_label({}) is None
 
 
 def test_mixed_kind_label_names_per_part_kinds():

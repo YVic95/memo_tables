@@ -66,6 +66,32 @@ def test_clitic_for_label_matches_label_variants():
     assert clitic_for_label(decomp, "Él/Ella/Usted") == "se"
     assert clitic_for_label(decomp, "Vosotros") is None
     assert clitic_for_label(None, "Yo") is None
+    # Standalone formal rows (negative-usted rules) resolve to the
+    # él/ella and ellos groups; stored keys are canonicalized too, so
+    # decompositions persisted under the old 'él/ella' key still match.
+    assert clitic_for_label(decomp, "Usted") == "se"
+    assert clitic_for_label(decomp, "Ustedes") == "se"
+    assert clitic_for_label(decomp, "Él") == "se"
+    assert clitic_for_label(decomp, "Ella") == "se"
+    assert clitic_for_label(decomp, "Ellas") == "se"
+
+
+def test_person_key_segment_variants():
+    """Segment-aware canonicalization: gendered-pair and formal-address
+    variants of the same person group share one key (levantarse writer
+    skipped exercises whose stem rule wrote 'nosotros' where the compound
+    rule wrote 'nosotros/nosotras')."""
+    from services.word_paradigm_ensure import person_key
+
+    assert person_key("nosotros/nosotras") == person_key("Nosotros") == "nosotros"
+    assert person_key("vosotros/vosotras") == person_key("Vosotros") == "vosotros"
+    assert person_key("Él/Ella/Usted") == person_key("él/ella") == person_key("Usted") == "él"
+    assert person_key("ellos/ellas/ustedes") == person_key("Ellos") == person_key("Ustedes") == "ellos"
+    assert person_key("Yo, no") == "yo"
+    assert person_key("Tú") == "tú"
+    # Distinct groups stay distinct.
+    assert person_key("Usted") != person_key("Ustedes")
+    assert person_key("Nosotros") != person_key("Vosotros")
 
 
 def test_decomposition_fn_converts_entry_list_to_mapping():
