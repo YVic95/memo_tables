@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from graphs.models import CatalogRule, ProposedCatalogRules
+from graphs.models import MAX_RULE_CARDS_SUGGESTIONS, CatalogRule, ProposedCatalogRules
 from graphs.nodes.propose_rules_node import propose_rules_node
 from models.canonical_rules import CanonicalRule
 from models.grammar_rules import GrammarRule
@@ -186,12 +186,12 @@ class TestProposeRulesNode:
         ]
 
     @patch("graphs.nodes.propose_rules_node.propose_rules_chain")
-    def test_caps_returned_rules_at_five(
+    def test_caps_returned_rules_at_max_suggestions(
         self, mock_chain, db_session, language_en, language_es, verb_category
     ):
         rules = []
         entries = []
-        for i in range(12):
+        for i in range(MAX_RULE_CARDS_SUGGESTIONS + 2):
             rule = _add_catalog_rule(
                 db_session, language_en, language_es, verb_category,
                 slug=f"rule-{i}", level="A1", position=i + 1,
@@ -209,8 +209,8 @@ class TestProposeRulesNode:
 
         result = propose_rules_node(state)
 
-        assert len(result["proposed_rules"]) == 10
-        expected_ids = [str(entries[i].id) for i in range(10)]
+        assert len(result["proposed_rules"]) == MAX_RULE_CARDS_SUGGESTIONS
+        expected_ids = [str(entries[i].id) for i in range(MAX_RULE_CARDS_SUGGESTIONS)]
         assert [rule["canonical_rule_id"] for rule in result["proposed_rules"]] == expected_ids
 
     @patch("graphs.nodes.propose_rules_node.propose_rules_chain")
