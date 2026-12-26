@@ -113,6 +113,104 @@ def _resolve_rows(db: Session, rule_id: uuid.UUID, blueprint: dict) -> list[Gram
     return None
 
 
+def _example_row_target_indexes(db, blueprint: dict, rows: list, word: BaseWord, available_row_ids: set) -> list[int]:
+    """Row indexes targeting `word` in an example-row blueprint (Gap 4:
+    noun plurals — rows are example lexemes, not this word's paradigm
+    cells). A row's declared lexeme comes from a slot part's baseWord,
+    the baseWords/columns entry a slot's baseWordIndex points at, or a
+    row label that is an existing lexeme in the word's language. The
+    blueprint is example-row oriented when rows declare at least two
+    different lexemes (paradigm blueprints declare the one example
+    lexeme on every row). Target rows are those declaring this word;
+    when the word is not among the example lexemes (live mesa case:
+    rows libro/papel/luz...), they are the rows where this word's form
+    actually exists. Returns [] for paradigm blueprints."""
+    table = ((blueprint.get("example") or {}).get("table") or {})
+    entries = table.get("rows") or []
+    cells = table.get("cells") or []
+    columns = table.get("columns") or []
+    base_words = table.get("baseWords") or []
+    word_cf = (word.text or "").casefold()
+
+    def _indexed_label(index) -> str | None:
+        if not isinstance(index, int):
+            return None
+        if 0 <= index < len(base_words) and base_words[index]:
+            return str(base_words[index]).casefold()
+        if 0 <= index < len(columns):
+            entry = columns[index]
+            label = entry.get("label") if isinstance(entry, dict) else entry
+            return str(label).casefold() if label else None
+        return None
+
+    lexeme_cache: dict = {}
+
+    def _is_lexeme(label: str) -> bool:
+        folded = label.casefold()
+        if folded not in lexeme_cache:
+            lexeme_cache[folded] = (
+                db.query(BaseWord.id)
+                .filter_by(language_id=word.language_id, text=label)
+                .first()
+                is not None
+            )
+        return lexeme_cache[folded]
+
+    declared: list[str | None] = []
+    for index, row in enumerate(rows):
+        lexeme: str | None = None
+        if isinstance(cells, list) and index < len(cells) and isinstance(cells[index], list):
+            for cell in cells[index]:
+                if not isinstance(cell, dict) or lexeme:
+                    continue
+                for slot in cell.get("slots") or []:
+                    if not isinstance(slot, dict):
+                        continue
+                    lexeme = _indexed_label(slot.get("baseWordIndex"))
+                    if lexeme:
+                        break
+                    for part in slot.get("parts") or []:
+                        if isinstance(part, dict) and part.get("baseWord"):
+                            lexeme = str(part["baseWord"]).casefold()
+                            break
+                    if lexeme:
+                        break
+        if lexeme is None:
+            entry = entries[index] if index < len(entries) else None
+            entry_label = entry.get("label") if isinstance(entry, dict) else None
+            for candidate in (entry_label, row.label):
+                if candidate and _is_lexeme(str(candidate)):
+                    lexeme = str(candidate).casefold()
+                    break
+        declared.append(lexeme)
+
+    # Legacy flat-cell blueprints (cells are a flat list keyed by rowId):
+    # rows are frame lexemes by construction (live: quantifiers/numbers/
+    # demonstratives variantSelection; no paradigm blueprint uses this
+    # shape), so entry labels themselves are the declared lexemes even
+    # when they are not yet BaseWords in the lexicon.
+    if (
+        isinstance(cells, list) and cells
+        and isinstance(cells[0], dict) and "rowId" in cells[0]
+    ):
+        flat_declared = [
+            str(entries[i].get("label")).casefold()
+            if i < len(entries) and isinstance(entries[i], dict) and entries[i].get("label")
+            else declared[i]
+            for i in range(len(rows))
+        ]
+        if len({lex for lex in flat_declared if lex}) >= 2:
+            declared = flat_declared
+
+    distinct = {lex for lex in declared if lex}
+    if len(distinct) < 2:
+        return []
+    matched = [i for i, lex in enumerate(declared) if lex == word_cf]
+    if not matched:
+        matched = [i for i, row in enumerate(rows) if row.id in available_row_ids]
+    return matched
+
+
 SENTENCE_TABLE_KINDS = ("sentenceTransformation", "variantSelection")
 ITEM_KINDS = (
     "sentenceGapChoice",
@@ -193,19 +291,18 @@ def _normalize_generated_segments(raw_segments, expected_targets) -> list[dict]:
     return segments
 
 
-def _blueprint_slot_sentence(blueprint: dict, table: dict, row_index: int) -> list | None:
-    """Sentence segments for one blueprint row's first slot (inline slot
-    sentence, else shared table.sentences[sentenceIndex])."""
+def _cell_slots(table: dict, row_index: int) -> list:
     cells = table.get("cells") if isinstance(table, dict) else None
     if not isinstance(cells, list) or row_index >= len(cells):
-        return None
+        return []
     row_cells = cells[row_index]
     if not isinstance(row_cells, list) or not row_cells or not isinstance(row_cells[0], dict):
-        return None
+        return []
     slots = row_cells[0].get("slots") or []
-    if not slots or not isinstance(slots[0], dict):
-        return None
-    slot = slots[0]
+    return [s for s in slots if isinstance(s, dict)]
+
+
+def _slot_sentence(slot: dict, table: dict) -> list | None:
     if isinstance(slot.get("sentence"), list):
         return slot["sentence"]
     sentences = table.get("sentences") if isinstance(table, dict) else None
@@ -216,21 +313,92 @@ def _blueprint_slot_sentence(blueprint: dict, table: dict, row_index: int) -> li
     return None
 
 
+def _assert_shared_slot_sentence(slots: list, table: dict) -> None:
+    """Combined blueprints share ONE both-blanks sentence per cell
+    (ExerciseTableCellSentence is one row per cell). Slots referencing
+    distinct frames are unsupported — raise instead of silently writing
+    slot 0's sentence for every part."""
+    frames = {_slot_sentence(slot, table) is not None and (
+        ("inline", repr(slot.get("sentence"))) if isinstance(slot.get("sentence"), list)
+        else ("index", slot.get("sentenceIndex"))
+    ) for slot in slots}
+    frames.discard(False)
+    if len(frames) > 1:
+        raise ValueError(
+            "combined blueprint cell references distinct per-slot sentences; "
+            "the writer supports one shared (both-blanks) sentence per cell"
+        )
+
+
+def _preferred_slot_index(blueprint: dict, slots: list) -> int:
+    """Slot carrying the blueprint's scalar kind, else slot 0 (whole-form
+    combined blueprints repeat the full value per slot under different
+    kinds; per-part blueprints share one sentence, so any slot works)."""
+    kind = blueprint.get("kind")
+    for index, slot in enumerate(slots):
+        if slot.get("kind") == kind:
+            return index
+    return 0
+
+
+def _blueprint_slot_sentence(blueprint: dict, table: dict, row_index: int, slot_index: int | None = None) -> list | None:
+    """Sentence segments for one blueprint row's slot (inline slot
+    sentence, else shared table.sentences[sentenceIndex]). Defaults to
+    the slot matching the blueprint kind. Raises when combined slots
+    reference distinct sentence frames."""
+    slots = _cell_slots(table, row_index)
+    if not slots:
+        return None
+    _assert_shared_slot_sentence(slots, table)
+    index = slot_index if slot_index is not None else _preferred_slot_index(blueprint, slots)
+    if not (0 <= index < len(slots)):
+        return None
+    return _slot_sentence(slots[index], table)
+
+
 def _fallback_sentence_segments(blueprint_segments: list, expected_targets: list[dict]) -> list[dict]:
     """Deterministic frame substitution: blueprint sentence segments with
-    blank(s) replaced by the target part token(s)."""
+    blank(s) replaced by the target part token(s).
+
+    The blueprint frame may have been authored for a non-composite example
+    (2 blanks: auxiliary + participle) while this word's cell has more
+    parts (composite pronoun inserted before the auxiliary). Missing
+    targets are inserted adjacent to the blanks in part order — before
+    the first blank with a greater part_index, or right after the last
+    blank — keeping the cell phrase contiguous. A single blank still
+    expands to the whole cell at that spot."""
     blanks = [s for s in blueprint_segments if isinstance(s, dict) and s.get("kind") == "blank"]
     if not blanks:
         raise ValueError("blueprint sentence has no blank for the target form")
     expand_single = len(blanks) == 1 and len(expected_targets) > 1
-    if not expand_single and len(blanks) != len(expected_targets):
-        raise ValueError(
-            f"blueprint sentence has {len(blanks)} blank(s) for {len(expected_targets)} target part(s)"
-        )
     by_part = {t["part_index"]: t for t in expected_targets}
+    blank_part_indexes = [s.get("partIndex", 0) for s in blanks]
+    if not expand_single:
+        if len(blanks) > len(expected_targets) or len(set(blank_part_indexes)) != len(blank_part_indexes):
+            raise ValueError(
+                f"blueprint sentence has {len(blanks)} blank(s) for {len(expected_targets)} target part(s)"
+            )
+        for part_index in blank_part_indexes:
+            if part_index not in by_part:
+                raise ValueError(f"blueprint blank partIndex {part_index} has no target part")
+
+    def _target_segment(t):
+        return {
+            "text": t["text"], "base_word": t.get("base_word"),
+            "base_word_id": t.get("base_word_id"),
+            "word_form_id": t.get("word_form_id"),
+            "is_target": True, "part_index": t["part_index"],
+            "category_slug": "pronoun" if t.get("role") == "pronoun" else None,
+        }
+
     segments: list[dict] = []
     expanded = False
-    for seg in blueprint_segments:
+    emitted: set = set()
+    last_blank_pos = max(
+        i for i, s in enumerate(blueprint_segments)
+        if isinstance(s, dict) and s.get("kind") == "blank"
+    )
+    for pos, seg in enumerate(blueprint_segments):
         if not isinstance(seg, dict):
             continue
         if seg.get("kind") == "blank":
@@ -239,25 +407,21 @@ def _fallback_sentence_segments(blueprint_segments: list, expected_targets: list
                     continue
                 expanded = True
                 for t in expected_targets:
-                    segments.append({
-                        "text": t["text"], "base_word": t.get("base_word"),
-                        "base_word_id": t.get("base_word_id"),
-                        "word_form_id": t.get("word_form_id"),
-                        "is_target": True, "part_index": t["part_index"],
-                        "category_slug": "pronoun" if t.get("role") == "pronoun" else None,
-                    })
+                    segments.append(_target_segment(t))
+                    emitted.add(t["part_index"])
             else:
                 part_index = seg.get("partIndex", 0)
-                t = by_part.get(part_index)
-                if t is None:
-                    raise ValueError(f"blueprint blank partIndex {part_index} has no target part")
-                segments.append({
-                    "text": t["text"], "base_word": t.get("base_word"),
-                    "base_word_id": t.get("base_word_id"),
-                    "word_form_id": t.get("word_form_id"),
-                    "is_target": True, "part_index": t["part_index"],
-                    "category_slug": "pronoun" if t.get("role") == "pronoun" else None,
-                })
+                for t in expected_targets:
+                    if t["part_index"] < part_index and t["part_index"] not in emitted:
+                        segments.append(_target_segment(t))
+                        emitted.add(t["part_index"])
+                segments.append(_target_segment(by_part[part_index]))
+                emitted.add(part_index)
+                if pos == last_blank_pos:
+                    for t in expected_targets:
+                        if t["part_index"] not in emitted:
+                            segments.append(_target_segment(t))
+                            emitted.add(t["part_index"])
         else:
             text = str(seg.get("text") or "").strip()
             if text:
@@ -295,6 +459,8 @@ def _resolve_sentence_segments(
                     "part_index": t["part_index"],
                     "text": t["text"],
                     "base_word": t.get("base_word") or word.text,
+                    "mode": t.get("mode"),
+                    "source_kind": t.get("source_kind"),
                 }
                 for t in expected_targets
             ],
@@ -352,6 +518,86 @@ def _persist_cell_sentence(
             ))
     db.flush()
     return 1, [str(s) for s in stub_ids]
+
+
+def _axis_key(axis) -> tuple:
+    if axis.grammar_rule_row_id is not None:
+        return ("row", str(axis.grammar_rule_row_id))
+    if axis.base_word_id is not None:
+        return ("word", str(axis.base_word_id))
+    return ("label", axis.label)
+
+
+def _db_table_signature(db: Session, exercise_id) -> tuple:
+    """Ordered semantic signature of a stored table-family exercise:
+    per cell (row axis key, column axis key, value, parts as
+    (part_index, role, value, options)). Modes/sentences/hashes are
+    deliberately excluded — historical hash drift must not duplicate
+    semantically identical drafts (verified live 2026-12-26)."""
+    axes = {
+        a.id: a for a in db.query(ExerciseAxis).filter_by(exercise_id=exercise_id).all()
+    }
+    cells = db.query(ExerciseTableCell).filter_by(exercise_id=exercise_id).all()
+    cells.sort(key=lambda c: (axes[c.row_axis_id].position, axes[c.column_axis_id].position))
+    parts_by_cell: dict = {}
+    options_by_part: dict = {}
+    if cells:
+        cell_ids = [c.id for c in cells]
+        for part in (
+            db.query(ExerciseTableCellPart)
+            .filter(ExerciseTableCellPart.cell_id.in_(cell_ids))
+            .order_by(ExerciseTableCellPart.part_index)
+            .all()
+        ):
+            parts_by_cell.setdefault(part.cell_id, []).append(part)
+        part_ids = [p.id for parts in parts_by_cell.values() for p in parts]
+        if part_ids:
+            for opt in (
+                db.query(ExerciseCellPartOption)
+                .filter(ExerciseCellPartOption.cell_part_id.in_(part_ids))
+                .order_by(ExerciseCellPartOption.position)
+                .all()
+            ):
+                options_by_part.setdefault(opt.cell_part_id, []).append(opt.text)
+    return tuple(
+        (
+            _axis_key(axes[c.row_axis_id]),
+            _axis_key(axes[c.column_axis_id]),
+            c.value,
+            tuple(
+                (p.part_index, p.role, p.value, tuple(options_by_part.get(p.id, ())))
+                for p in parts_by_cell.get(c.id, [])
+            ),
+        )
+        for c in cells
+    )
+
+
+def _find_identical_table_exercise(db: Session, rule_id, kind, step_id, signature: tuple):
+    """Existing exercise (rule, kind, step) with identical table signature,
+    or None. Second-chance reuse after a content_hash miss, so hash drift
+    across code versions reuses instead of duplicating."""
+    if not signature:
+        return None
+    for existing in (
+        db.query(Exercise)
+        .filter_by(grammar_rule_id=rule_id, kind=kind, scenario_step_id=step_id)
+        .all()
+    ):
+        if _db_table_signature(db, existing.id) == signature:
+            return existing
+    return None
+
+
+def _resolved_table_signature(word, cell_specs) -> tuple:
+    """In-memory signature matching _db_table_signature. cell_specs:
+    [(row_key, value, [(part_index, role, value, options), ...]), ...]
+    in row order; the single column axis is always this word."""
+    column_key = ("word", str(word.id))
+    return tuple(
+        (row_key, column_key, value, tuple(parts))
+        for row_key, value, parts in cell_specs
+    )
 
 
 def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row, sentence_generator=None) -> dict:
@@ -520,15 +766,27 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     "word_form_id": str(form.id), "base_word_id": str(word.id),
                     "_form": form, "_word": word,
                 })
+        # Parts were appended 1:1 in template order: carry each template's
+        # slot kind (combined blueprints) onto its resolved part.
+        for _part, _template in zip(parts, templates_for_row):
+            _part["source_kind"] = _template.get("source_kind")
         resolved_rows.append((row, parts))
 
-    if kind == "variantSelection":
+    if kind == "variantSelection" or any(
+        p.get("source_kind") == "variantSelection"
+        for _row, _parts in resolved_rows for p in _parts
+    ):
         # Selection parts get options sampled from the other rows' values
         # for the same part (distractors from the paradigm grid);
         # transformation parts keep their template mode (hybrid cells).
+        # Combined blueprints: only parts from a variantSelection slot
+        # (or legacy templates without source_kind under a scalar
+        # variantSelection blueprint) receive options.
         for row_index, (_row, parts) in enumerate(resolved_rows):
             for part in parts:
                 if part.get("mode") == "transformation":
+                    continue
+                if part.get("source_kind") not in (None, "variantSelection"):
                     continue
                 part["mode"] = "selection"
                 others = []
@@ -567,6 +825,9 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
             for row, parts in resolved_rows
         ],
     }
+    # NOTE: per-part source_kind/mode are persisted on cell parts but NOT
+    # hashed — adding them changed hashes for combined blueprints and
+    # duplicated live drafts on re-Generate (verified 2026-12-26).
     content_hash = compute_content_hash(content)
     existing = (
         db.query(Exercise)
@@ -579,6 +840,28 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
             "exercise_id": str(existing.id),
             "status": existing.status,
             "content_hash": content_hash,
+            "cells": len(resolved_rows),
+        }
+    identical = _find_identical_table_exercise(
+        db, rule.id, kind, step_id,
+        _resolved_table_signature(word, [
+            (
+                ("row", str(row.id)),
+                " ".join(p["value"] for p in parts),
+                [
+                    (p["part_index"], p["role"], p["value"], tuple(p.get("_options") or ()))
+                    for p in parts
+                ],
+            )
+            for row, parts in resolved_rows
+        ]),
+    )
+    if identical is not None:
+        return {
+            "created": False,
+            "exercise_id": str(identical.id),
+            "status": identical.status,
+            "content_hash": identical.content_hash,
             "cells": len(resolved_rows),
         }
 
@@ -641,6 +924,7 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     value=part["value"],
                     word_form_id=part["_form"].id if part["_form"] else None,
                     base_word_id=part["_word"].id if part["_word"] is not None else None,
+                    source_kind=part.get("source_kind"),
                 )
                 db.add(cell_part)
                 if part.get("_options"):
@@ -660,6 +944,8 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                         "part_index": p["part_index"],
                         "text": p["value"],
                         "role": p["role"],
+                        "mode": p.get("mode"),
+                        "source_kind": p.get("source_kind"),
                         "base_word": p["_word"].text if p["_word"] is not None else None,
                         "base_word_id": p["_word"].id if p["_word"] is not None else None,
                         "word_form_id": p["_form"].id if p["_form"] else None,
@@ -713,6 +999,8 @@ def _apply_variant_selection_options(resolved_rows, rule) -> None:
     for row_index, (_row, parts) in enumerate(resolved_rows):
         for part in parts:
             if part.get("mode") == "transformation":
+                continue
+            if part.get("source_kind") not in (None, "variantSelection"):
                 continue
             part["mode"] = "selection"
             others: list[str] = []
@@ -781,28 +1069,65 @@ def _write_sentence_table_exercise(
                 .filter_by(word_rule_assignment_id=stem_assignment.id)
                 .all()
             }
-    missing = [r.label for r in rows if r.id not in forms and r.id not in stem_forms]
+    # Example-row blueprints (rows are example lexemes/frame nouns, not
+    # this word's paradigm cells): keep only target rows, preserving
+    # original indexes for blueprint slot/sentence lookup. A filtered
+    # variantSelection with <2 rows then fails explicitly at distractor
+    # sampling instead of silently writing a holey exercise.
+    _matched = _example_row_target_indexes(
+        db, blueprint, rows, word, set(forms) | set(stem_forms)
+    )
+    _example_row_filtered = bool(_matched and len(_matched) < len(rows))
+    _use_row_indexes = _matched if _example_row_filtered else list(range(len(rows)))
+    missing = [
+        rows[i].label for i in _use_row_indexes
+        if rows[i].id not in forms and rows[i].id not in stem_forms
+    ]
     if missing:
         raise ValueError(f"incomplete paradigm for {word.text!r}: no form for rows {missing}")
+    if _example_row_filtered and kind == "variantSelection" and len(_use_row_indexes) < 2:
+        raise ValueError(
+            f"variantSelection on example-row blueprint for {word.text!r} has a single "
+            "target row; no distractor rows to sample options from"
+        )
 
-    # Per-part role/mode defaults from the blueprint's first slot parts.
+    # Per-part role/mode defaults from the blueprint slot matching the
+    # scalar kind (whole-form combined) — never blindly slot 0, which in
+    # per-part shapes is the pronoun slot.
     part_role, part_mode = "form", "transformation"
     example_cells = ((blueprint.get("example") or {}).get("table") or {}).get("cells") or []
-    first_slots = (example_cells[0][0].get("slots") or []) if example_cells and example_cells[0] else []
-    first_parts = (first_slots[0].get("parts") or []) if first_slots else []
+    _first_cell = (
+        example_cells[0][0]
+        if example_cells and isinstance(example_cells[0], list) and example_cells[0]
+        and isinstance(example_cells[0][0], dict)
+        else None
+    )
+    first_slots = [s for s in (_first_cell.get("slots") or []) if isinstance(s, dict)] if _first_cell else []
+    first_parts = []
+    if first_slots:
+        preferred = first_slots[_preferred_slot_index(blueprint, first_slots)]
+        first_parts = preferred.get("parts") or []
     if first_parts and isinstance(first_parts[0], dict):
         part_role = first_parts[0].get("role") or part_role
         part_mode = first_parts[0].get("mode") or part_mode
 
     resolved_rows = []
-    for row_index, row in enumerate(rows):
+    resolved_row_indexes: list[int] = []
+    for row_index in _use_row_indexes:
+        row = rows[row_index]
         form = forms.get(row.id) or stem_forms[row.id]
-        slot = None
+        row_slots = []
         try:
-            slot = example_cells[row_index][0]["slots"][0]
+            row_slots = [
+                s for s in (example_cells[row_index][0].get("slots") or [])
+                if isinstance(s, dict)
+            ]
         except Exception:
-            slot = None
-        slot_parts = (slot or {}).get("parts") or []
+            row_slots = []
+        slot_parts = []
+        if row_slots:
+            preferred_slot = row_slots[_preferred_slot_index(blueprint, row_slots)]
+            slot_parts = preferred_slot.get("parts") or []
         clitic = clitic_for_label(decomp, row.label) if stem_word is not None else None
         stem_form = stem_forms.get(row.id)
         enclitic = bool(
@@ -832,14 +1157,37 @@ def _write_sentence_table_exercise(
                 "base_word_id": str(word.id), "_form": form, "_word": word,
             }]
             main_form = form
-        if len(slot_parts) == len(parts):
+        # Combined shapes: per-part slots (one part per slot, aligned with
+        # the synthesized parts in order) set each part's role/mode/kind;
+        # whole-form slots align via the preferred slot's full part list.
+        per_part_slots = (
+            len(row_slots) > 1
+            and len(row_slots) == len(parts)
+            and all(len(s.get("parts") or []) == 1 for s in row_slots)
+        )
+        if per_part_slots:
+            for part, slot in zip(parts, row_slots):
+                slot_part = (slot.get("parts") or [{}])[0]
+                if isinstance(slot_part, dict):
+                    part["role"] = slot_part.get("role") or part["role"]
+                    part["mode"] = slot_part.get("mode") or part["mode"]
+                part["source_kind"] = slot.get("kind")
+        elif len(slot_parts) == len(parts):
             for part, slot_part in zip(parts, slot_parts):
                 if isinstance(slot_part, dict):
                     part["role"] = slot_part.get("role") or part["role"]
                     part["mode"] = slot_part.get("mode") or part["mode"]
+            if len(row_slots) > 1:
+                preferred_kind = row_slots[_preferred_slot_index(blueprint, row_slots)].get("kind")
+                for part in parts:
+                    part["source_kind"] = preferred_kind
         resolved_rows.append((row, parts, main_form))
+        resolved_row_indexes.append(row_index)
 
-    if kind == "variantSelection":
+    if kind == "variantSelection" or any(
+        p.get("source_kind") == "variantSelection"
+        for _row, _parts, _f in resolved_rows for p in _parts
+    ):
         _apply_variant_selection_options(
             [(row, parts) for row, parts, _f in resolved_rows], rule
         )
@@ -863,6 +1211,8 @@ def _write_sentence_table_exercise(
             for row, parts, _f in resolved_rows
         ],
     }
+    # source_kind persisted on parts but intentionally not hashed (see
+    # _write_compound_exercise note: hash changes duplicate live drafts).
     content_hash = compute_content_hash(content)
     existing = (
         db.query(Exercise)
@@ -875,6 +1225,30 @@ def _write_sentence_table_exercise(
             "exercise_id": str(existing.id),
             "status": existing.status,
             "content_hash": content_hash,
+            "cells": len(resolved_rows),
+        }
+    identical = _find_identical_table_exercise(
+        db, rule.id, kind, step_id,
+        _resolved_table_signature(word, [
+            (
+                ("label", word.text)
+                if _example_row_filtered and (row.label or "").casefold() != word.text.casefold()
+                else ("row", str(row.id)),
+                " ".join(p["value"] for p in parts),
+                [
+                    (p["part_index"], p["role"], p["value"], tuple(p.get("_options") or ()))
+                    for p in parts
+                ],
+            )
+            for row, parts, _f in resolved_rows
+        ]),
+    )
+    if identical is not None:
+        return {
+            "created": False,
+            "exercise_id": str(identical.id),
+            "status": identical.status,
+            "content_hash": identical.content_hash,
             "cells": len(resolved_rows),
         }
 
@@ -901,10 +1275,16 @@ def _write_sentence_table_exercise(
         db.flush()
         row_axes = []
         for index, (row, _parts, _f) in enumerate(resolved_rows):
-            axis = ExerciseAxis(
-                exercise_id=exercise.id, side="row", position=index,
-                grammar_rule_row_id=row.id,
-            )
+            if _example_row_filtered and (row.label or "").casefold() != word.text.casefold():
+                axis = ExerciseAxis(
+                    exercise_id=exercise.id, side="row", position=index,
+                    label=word.text,
+                )
+            else:
+                axis = ExerciseAxis(
+                    exercise_id=exercise.id, side="row", position=index,
+                    grammar_rule_row_id=row.id,
+                )
             db.add(axis)
             row_axes.append(axis)
         column_axis = ExerciseAxis(
@@ -913,7 +1293,7 @@ def _write_sentence_table_exercise(
         db.add(column_axis)
         db.flush()
         bp_table = ((blueprint.get("example") or {}).get("table") or {})
-        for row_index, (axis, (row, parts, main_form)) in enumerate(zip(row_axes, resolved_rows)):
+        for axis, (row, parts, main_form), row_index in zip(row_axes, resolved_rows, resolved_row_indexes):
             cell = ExerciseTableCell(
                 exercise_id=exercise.id,
                 row_axis_id=axis.id,
@@ -933,6 +1313,7 @@ def _write_sentence_table_exercise(
                     value=part["value"],
                     word_form_id=part["_form"].id if part["_form"] else None,
                     base_word_id=part["_word"].id if part["_word"] is not None else None,
+                    source_kind=part.get("source_kind"),
                 )
                 db.add(cell_part)
                 if part.get("_options"):
@@ -947,6 +1328,8 @@ def _write_sentence_table_exercise(
                         "part_index": p["part_index"],
                         "text": p["value"],
                         "role": p["role"],
+                        "mode": p.get("mode"),
+                        "source_kind": p.get("source_kind"),
                         "base_word": p["_word"].text if p["_word"] is not None else None,
                         "base_word_id": p["_word"].id if p["_word"] is not None else None,
                         "word_form_id": p["_form"].id if p["_form"] else None,
@@ -1498,6 +1881,17 @@ def write_table_exercise(
                 .filter_by(word_rule_assignment_id=_stem_assignment_all.id)
                 .all()
             }
+    # Example-row blueprints (noun plurals: rows are example lexemes, not
+    # this word's paradigm cells): write only the row(s) targeting this
+    # word (single-target-cell) instead of demanding a form per example
+    # row. No match (paradigm blueprint) keeps every row as before.
+    _matched = _example_row_target_indexes(
+        db, blueprint, rows, word, set(forms) | set(stem_forms)
+    )
+    _example_row_filtered = bool(_matched and len(_matched) < len(rows))
+    if _example_row_filtered:
+        rows = [rows[i] for i in _matched]
+
     missing = [
         r.label for r in rows if r.id not in forms and r.id not in stem_forms
     ]
@@ -1531,6 +1925,23 @@ def write_table_exercise(
                 return f"{clitic} {stem_form.form}", stem_form, _stem_simple, clitic
         return form.form, form, word, None
 
+    # wordTransformation cells carry one transformation part per cell
+    # (role/mode from the blueprint example's first slot part when present).
+    part_role, part_mode = "form", "transformation"
+    if kind == "wordTransformation":
+        example_cells = ((blueprint.get("example") or {}).get("table") or {}).get("cells") or []
+        _fc = (
+            example_cells[0][0]
+            if example_cells and isinstance(example_cells[0], list) and example_cells[0]
+            and isinstance(example_cells[0][0], dict)
+            else None
+        )
+        first_slots = (_fc.get("slots") or []) if _fc else []
+        first_parts = (first_slots[0].get("parts") or []) if first_slots else []
+        if first_parts and isinstance(first_parts[0], dict):
+            part_role = first_parts[0].get("role") or part_role
+            part_mode = first_parts[0].get("mode") or part_mode
+
     content = {
         "kind": kind,
         "grammar_rule_id": str(rule.id),
@@ -1562,16 +1973,40 @@ def write_table_exercise(
             "cells": len(rows),
         }
 
-    # wordTransformation cells carry one transformation part per cell
-    # (role/mode from the blueprint example's first slot part when present).
-    part_role, part_mode = "form", "transformation"
-    if kind == "wordTransformation":
-        example_cells = ((blueprint.get("example") or {}).get("table") or {}).get("cells") or []
-        first_slots = (example_cells[0][0].get("slots") or []) if example_cells and example_cells[0] else []
-        first_parts = (first_slots[0].get("parts") or []) if first_slots else []
-        if first_parts and isinstance(first_parts[0], dict):
-            part_role = first_parts[0].get("role") or part_role
-            part_mode = first_parts[0].get("mode") or part_mode
+    def _simple_signature_specs():
+        specs = []
+        for row in rows:
+            form = forms.get(row.id) or stem_forms[row.id]
+            cell_value, main_form, _main_word, clitic = _simple_cell(row, form)
+            if clitic:
+                parts = [
+                    (0, "pronoun", clitic, ()),
+                    (1, part_role, main_form.form, ()),
+                ]
+            elif kind == "wordTransformation":
+                parts = [(0, part_role, form.form, ())]
+            else:
+                parts = []
+            row_key = (
+                ("label", word.text)
+                if _example_row_filtered and (row.label or "").casefold() != word.text.casefold()
+                else ("row", str(row.id))
+            )
+            specs.append((row_key, cell_value, parts))
+        return specs
+
+    identical = _find_identical_table_exercise(
+        db, rule.id, kind, step_id,
+        _resolved_table_signature(word, _simple_signature_specs()),
+    )
+    if identical is not None:
+        return {
+            "created": False,
+            "exercise_id": str(identical.id),
+            "status": identical.status,
+            "content_hash": identical.content_hash,
+            "cells": len(rows),
+        }
 
     max_position = (
         db.query(Exercise.position)
@@ -1595,12 +2030,23 @@ def write_table_exercise(
         db.flush()
         row_axes = []
         for index, row in enumerate(rows):
-            axis = ExerciseAxis(
-                exercise_id=exercise.id,
-                side="row",
-                position=index,
-                grammar_rule_row_id=row.id,
-            )
+            # Example-row filtered rows may belong to another lexeme's
+            # GrammarRuleRow (mesa's form stored at the 'libro' row): label
+            # the axis with this word instead of showing the wrong lexeme.
+            if _example_row_filtered and (row.label or "").casefold() != word.text.casefold():
+                axis = ExerciseAxis(
+                    exercise_id=exercise.id,
+                    side="row",
+                    position=index,
+                    label=word.text,
+                )
+            else:
+                axis = ExerciseAxis(
+                    exercise_id=exercise.id,
+                    side="row",
+                    position=index,
+                    grammar_rule_row_id=row.id,
+                )
             db.add(axis)
             row_axes.append(axis)
         column_axis = ExerciseAxis(
@@ -1759,46 +2205,10 @@ def write_chosen_table_exercises(
 
 
 def _linked_exercise_ids(db: Session, word_id) -> list:
-    """All exercises linked to a word: table-family via the column axis;
-    item-family via pairs, item prompt word, target segment, or any
-    segment of the item's prompt/correct sentence (frame words count —
-    the explorer links exercises the same way)."""
-    from models.sentence_segments import SentenceSegment
+    """All exercises linked to a word (see services/exercise_linkage.py)."""
+    from services.exercise_linkage import linked_exercise_ids
 
-    ids: list = []
-
-    def _extend(new_ids):
-        for eid in new_ids:
-            if eid not in ids:
-                ids.append(eid)
-
-    _extend([
-        r[0] for r in db.query(ExerciseAxis.exercise_id)
-        .filter_by(side="column", base_word_id=word_id).all()
-    ])
-    _extend([
-        r[0] for r in db.query(ExercisePair.exercise_id)
-        .filter_by(base_word_id=word_id).all()
-    ])
-    _extend([
-        r[0] for r in db.query(ExerciseItem.exercise_id)
-        .filter(ExerciseItem.prompt_base_word_id == word_id).all()
-    ])
-    _extend([
-        r[0] for r in db.query(ExerciseItem.exercise_id)
-        .join(SentenceSegment, ExerciseItem.target_segment_id == SentenceSegment.id)
-        .filter(SentenceSegment.base_word_id == word_id).all()
-    ])
-    _extend([
-        r[0] for r in db.query(ExerciseItem.exercise_id)
-        .join(
-            SentenceSegment,
-            (ExerciseItem.prompt_sentence_id == SentenceSegment.sentence_id)
-            | (ExerciseItem.correct_sentence_id == SentenceSegment.sentence_id),
-        )
-        .filter(SentenceSegment.base_word_id == word_id).all()
-    ])
-    return ids
+    return linked_exercise_ids(db, word_id)
 
 
 def list_word_exercises(db: Session, word: BaseWord) -> dict:

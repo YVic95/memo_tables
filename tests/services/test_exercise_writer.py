@@ -754,6 +754,649 @@ def test_write_template_driven_three_part_mixed_compound(
     )
 
 
+def _combined_per_part_env(
+    db_session, language_es, word_category, grammar_rule, *, distinct_frames=False
+):
+    """levantarse combined per-part sentence blueprint: slot 0
+    variantSelection (pronoun, selection), slot 1 sentenceTransformation
+    (verb, transformation), one shared both-blanks sentence."""
+    from crud.table_data import (
+        get_or_create_base_word,
+        get_or_create_word_form,
+        get_or_create_word_rule_assignment,
+    )
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rules import GrammarRule
+    from models.grammar_rule_rows import GrammarRuleRow
+    from models.word_tasks import WordTask
+
+    def _rule(name):
+        rule = GrammarRule(
+            name=name, description=name, language_id=language_es.id,
+            word_category_id=word_category.id,
+            canonical_rule_id=grammar_rule.canonical_rule_id,
+        )
+        db_session.add(rule)
+        db_session.commit()
+        db_session.refresh(rule)
+        return rule
+
+    def _rows(rule, labels):
+        out = []
+        for pos, label in enumerate(labels):
+            row = GrammarRuleRow(
+                grammar_rule_id=rule.id, label=label, description=None,
+                table_no=0, position=pos,
+            )
+            db_session.add(row)
+            out.append(row)
+        db_session.commit()
+        for row in out:
+            db_session.refresh(row)
+        return out
+
+    def _cell(pronoun, verb_form):
+        return {"slots": [
+            {"kind": "variantSelection", "sentenceIndex": 0, "parts": [
+                {"mode": "selection", "role": "pronoun", "index": 0, "value": pronoun}],
+             "value": pronoun},
+            {"kind": "sentenceTransformation",
+             "sentenceIndex": 1 if distinct_frames else 0, "parts": [
+                 {"mode": "transformation", "role": "verb", "index": 0,
+                  "value": verb_form, "baseWord": "levantar"}],
+             "value": verb_form},
+        ], "value": [pronoun, verb_form]}
+
+    present_rule = _rule("Regular present tense endings for -ar, -er, -ir verbs")
+    present_rows = _rows(present_rule, ["Yo", "Nosotros"])
+    refl_rule = _rule("Regular reflexive -ar verbs in the present tense, combined")
+    _rows(refl_rule, ["Yo", "Nosotros"])
+    shared_sentence = [
+        {"kind": "word", "text": "Yo"},
+        {"kind": "blank", "id": "b0", "partIndex": 0},
+        {"kind": "blank", "id": "b1", "partIndex": 1},
+        {"kind": "word", "text": "temprano"},
+    ]
+    sentences = [shared_sentence]
+    if distinct_frames:
+        sentences.append([
+            {"kind": "word", "text": "Yo"},
+            {"kind": "blank", "id": "b0", "partIndex": 0},
+            {"kind": "word", "text": "tarde"},
+        ])
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=refl_rule.id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "sentenceTransformation",
+            "example": {"table": {
+                "rows": [{"label": "Yo"}, {"label": "Nosotros"}],
+                "columns": [{"label": "levantarse"}],
+                "kinds": ["variantSelection", "sentenceTransformation"],
+                "sentences": sentences,
+                "cells": [[_cell("me", "levanto")], [_cell("nos", "levantamos")]],
+            }},
+        }]},
+    ))
+    db_session.commit()
+
+    levantarse = get_or_create_base_word(db_session, "levantarse", language_es.id, word_category.id)
+    levantar = get_or_create_base_word(db_session, "levantar", language_es.id, word_category.id)
+    a1 = get_or_create_word_rule_assignment(db_session, levantar.id, present_rule.id)
+    get_or_create_word_form(db_session, a1.id, present_rows[0].id, "levanto")
+    get_or_create_word_form(db_session, a1.id, present_rows[1].id, "levantamos")
+    db_session.add(WordTask(
+        base_word_id=levantarse.id, trigger="manual_form", depth=1, status="partial",
+        details={"lexeme_decomposition": {
+            "stem_word": "levantar", "is_composite": True,
+            "clitic_by_label": {"yo": "me", "nosotros": "nos"},
+        }},
+    ))
+    db_session.commit()
+    return levantarse, refl_rule
+
+
+def test_write_combined_per_part_sentence_blueprint(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Gap 3: combined per-part blueprint (variantSelection pronoun slot +
+    sentenceTransformation verb slot, shared both-blanks sentence) writes
+    per-part source_kinds, pronoun options only on the selection part,
+    and one sentence with both blanks per cell."""
+    import uuid as _uuid
+
+    from models.exercise_cell_part_options import ExerciseCellPartOption
+    from models.exercise_table_cell_blanks import ExerciseTableCellBlank
+    from models.exercise_table_cell_parts import ExerciseTableCellPart
+    from models.exercise_table_cells import ExerciseTableCell
+    from models.exercises import Exercise
+    from services.exercise_writer import write_table_exercise
+
+    levantarse, refl_rule = _combined_per_part_env(
+        db_session, language_es, word_category, grammar_rule
+    )
+    step = _step(db_session, language_es, language_en, word_category, number=13)
+
+    result = write_table_exercise(
+        db_session, levantarse, refl_rule, blueprint_index=0, step_id=step.id,
+    )
+    assert result["created"] is True, result
+    assert result["sentences_created"] == 2
+    exercise = db_session.get(Exercise, _uuid.UUID(result["exercise_id"]))
+    cells = (
+        db_session.query(ExerciseTableCell)
+        .filter_by(exercise_id=exercise.id)
+        .order_by(ExerciseTableCell.id)
+        .all()
+    )
+    assert sorted(c.value for c in cells) == ["me levanto", "nos levantamos"]
+    for cell in cells:
+        parts = (
+            db_session.query(ExerciseTableCellPart)
+            .filter_by(cell_id=cell.id)
+            .order_by(ExerciseTableCellPart.part_index)
+            .all()
+        )
+        assert [(p.role, p.mode, p.source_kind) for p in parts] == [
+            ("pronoun", "selection", "variantSelection"),
+            ("verb", "transformation", "sentenceTransformation"),
+        ]
+        pronoun_options = [
+            o.text
+            for o in db_session.query(ExerciseCellPartOption)
+            .filter_by(cell_part_id=parts[0].id)
+            .order_by(ExerciseCellPartOption.position)
+            .all()
+        ]
+        assert set(pronoun_options) == {"me", "nos"}
+        assert db_session.query(ExerciseCellPartOption).filter_by(
+            cell_part_id=parts[1].id
+        ).count() == 0
+        blanks = (
+            db_session.query(ExerciseTableCellBlank)
+            .filter_by(cell_id=cell.id)
+            .order_by(ExerciseTableCellBlank.part_index)
+            .all()
+        )
+        assert [b.part_index for b in blanks] == [0, 1]
+
+
+def test_write_combined_distinct_slot_sentences_raises(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Gap 3 guard: per-slot distinct sentence frames are unsupported
+    (one sentence per cell) — explicit error, never slot 0 silently."""
+    import pytest
+
+    from services.exercise_writer import write_table_exercise
+
+    levantarse, refl_rule = _combined_per_part_env(
+        db_session, language_es, word_category, grammar_rule, distinct_frames=True
+    )
+    step = _step(db_session, language_es, language_en, word_category, number=14)
+
+    with pytest.raises(ValueError, match="distinct per-slot sentences"):
+        write_table_exercise(
+            db_session, levantarse, refl_rule, blueprint_index=0, step_id=step.id,
+        )
+    db_session.rollback()
+
+
+def test_multiword_part_templates_dedupes_whole_form_combined_slots(
+    db_session, language_es, word_category, grammar_rule
+):
+    """Gap 3: whole-form combined slots repeat all parts per slot; the
+    template derivation keeps only the scalar kind's slot (2 parts, not
+    4), each part carrying that slot's kind as source_kind."""
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rules import GrammarRule
+    from services.word_paradigm_ensure import multiword_part_templates
+
+    rule = GrammarRule(
+        name="Combined whole-form (phase4 test)", description="combined",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "sentenceTransformation",
+            "example": {"table": {
+                "rows": [{"label": "Yo"}],
+                "columns": [{"label": "levantarse"}],
+                "kinds": ["sentenceTransformation", "variantSelection"],
+                "cells": [[{"slots": [
+                    {"kind": "sentenceTransformation", "parts": [
+                        {"mode": "selection", "role": "pronoun", "index": 0, "value": "me"},
+                        {"mode": "transformation", "role": "verb", "index": 1,
+                         "value": "levanto", "baseWord": "levantar"}],
+                     "value": "me levanto"},
+                    {"kind": "variantSelection", "parts": [
+                        {"mode": "selection", "role": "pronoun", "index": 0, "value": "me"},
+                        {"mode": "selection", "role": "verb", "index": 1,
+                         "value": "levanto", "baseWord": "levantar"}],
+                     "value": "me levanto"},
+                ], "value": ["me levanto", "me levanto"]}]],
+            }},
+        }]},
+    ))
+    db_session.commit()
+
+    templates = multiword_part_templates(db_session, rule.id)
+    assert [(t["role"], t["mode"], t["source_kind"]) for t in templates] == [
+        ("pronoun", "selection", "sentenceTransformation"),
+        ("verb", "transformation", "sentenceTransformation"),
+    ]
+
+
+def test_write_noun_example_row_word_transformation_single_target(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Gap 4: noun-plural blueprint rows are example lexemes (mesa/libro);
+    writing for mesa keeps only mesa's row (single-target-cell) instead
+    of raising incomplete-paradigm for the libro row."""
+    import uuid as _uuid
+
+    from crud.table_data import (
+        get_or_create_base_word,
+        get_or_create_word_form,
+        get_or_create_word_rule_assignment,
+    )
+    from models.exercise_table_cell_parts import ExerciseTableCellPart
+    from models.exercise_table_cells import ExerciseTableCell
+    from models.exercises import Exercise
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rule_rows import GrammarRuleRow
+    from models.grammar_rules import GrammarRule
+    from services.exercise_writer import write_table_exercise
+
+    rule = GrammarRule(
+        name="Formation of Noun Plurals (phase4 test)", description="plurals",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    rows = []
+    for pos, label in enumerate(["mesa", "libro"]):
+        row = GrammarRuleRow(
+            grammar_rule_id=rule.id, label=label, description=None,
+            table_no=0, position=pos,
+        )
+        db_session.add(row)
+        rows.append(row)
+    db_session.commit()
+    for row in rows:
+        db_session.refresh(row)
+
+    def _cell(value, base_word):
+        return {"slots": [{"kind": "wordTransformation", "parts": [
+            {"mode": "transformation", "role": "form", "index": 0,
+             "value": value, "baseWord": base_word}], "value": value}],
+            "value": [value]}
+
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "wordTransformation",
+            "example": {"table": {
+                "rows": [{"label": "mesa"}, {"label": "libro"}],
+                "columns": [{"label": "plural"}],
+                "cells": [[_cell("mesas", "mesa")], [_cell("libros", "libro")]],
+            }},
+        }]},
+    ))
+    db_session.commit()
+
+    mesa = get_or_create_base_word(db_session, "mesa", language_es.id, word_category.id)
+    get_or_create_base_word(db_session, "libro", language_es.id, word_category.id)
+    assignment = get_or_create_word_rule_assignment(db_session, mesa.id, rule.id)
+    get_or_create_word_form(db_session, assignment.id, rows[0].id, "mesas")
+    # Deliberately no form at the libro row: the old writer skipped mesa
+    # entirely with "incomplete paradigm ... rows ['libro']".
+    step = _step(db_session, language_es, language_en, word_category, number=15)
+
+    result = write_table_exercise(
+        db_session, mesa, rule, blueprint_index=0, step_id=step.id,
+    )
+    assert result["created"] is True, result
+    assert result["cells"] == 1
+    exercise = db_session.get(Exercise, _uuid.UUID(result["exercise_id"]))
+    cells = db_session.query(ExerciseTableCell).filter_by(exercise_id=exercise.id).all()
+    assert [c.value for c in cells] == ["mesas"]
+    parts = (
+        db_session.query(ExerciseTableCellPart)
+        .filter_by(cell_id=cells[0].id)
+        .all()
+    )
+    assert [(p.part_index, p.mode, p.value) for p in parts] == [
+        (0, "transformation", "mesas")
+    ]
+
+
+def test_write_noun_example_row_target_absent_from_blueprint(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Gap 4 live mesa shape: blueprint rows are example lexemes
+    (libro/papel/...) and the target word (mesa) is NOT among them; its
+    only form under the rule sits at the first example row. The writer
+    keeps just that row (single-target-cell) instead of skipping."""
+    import uuid as _uuid
+
+    from crud.table_data import (
+        get_or_create_base_word,
+        get_or_create_word_form,
+        get_or_create_word_rule_assignment,
+    )
+    from models.exercise_table_cells import ExerciseTableCell
+    from models.exercises import Exercise
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rule_rows import GrammarRuleRow
+    from models.grammar_rules import GrammarRule
+    from services.exercise_writer import write_table_exercise
+
+    rule = GrammarRule(
+        name="Formation of Noun Plurals live-shape (phase4 test)", description="plurals",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    rows = []
+    for pos, label in enumerate(["libro", "papel"]):
+        row = GrammarRuleRow(
+            grammar_rule_id=rule.id, label=label, description=None,
+            table_no=0, position=pos,
+        )
+        db_session.add(row)
+        rows.append(row)
+    db_session.commit()
+    for row in rows:
+        db_session.refresh(row)
+
+    def _cell(value, base_word):
+        return {"slots": [{"kind": "wordTransformation", "parts": [
+            {"mode": "transformation", "role": "form", "index": 0,
+             "value": value, "baseWord": base_word}], "value": value}],
+            "value": [value]}
+
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "wordTransformation",
+            "example": {"table": {
+                "rows": [{"label": "libro"}, {"label": "papel"}],
+                "columns": [{"label": "Plural"}],
+                "baseWords": ["libro", "papel"],
+                "cells": [[_cell("libros", "libro")], [_cell("papeles", "papel")]],
+            }},
+        }]},
+    ))
+    db_session.commit()
+
+    mesa = get_or_create_base_word(db_session, "mesa", language_es.id, word_category.id)
+    assignment = get_or_create_word_rule_assignment(db_session, mesa.id, rule.id)
+    get_or_create_word_form(db_session, assignment.id, rows[0].id, "mesas")
+    step = _step(db_session, language_es, language_en, word_category, number=16)
+
+    result = write_table_exercise(
+        db_session, mesa, rule, blueprint_index=0, step_id=step.id,
+    )
+    assert result["created"] is True, result
+    assert result["cells"] == 1
+    exercise = db_session.get(Exercise, _uuid.UUID(result["exercise_id"]))
+    cells = db_session.query(ExerciseTableCell).filter_by(exercise_id=exercise.id).all()
+    assert [c.value for c in cells] == ["mesas"]
+    # Row axis is label-based ('mesa'), not the 'libro' GrammarRuleRow the
+    # form happens to be stored at — preview must not label it 'libro'.
+    from services.exercise_writer import get_word_exercise_detail
+
+    detail = get_word_exercise_detail(db_session, mesa, exercise.id)
+    assert [r["label"] for r in detail["rows"]] == ["mesa"]
+
+
+def test_fallback_sentence_segments_inserts_missing_targets_in_part_order():
+    """Gap (deterministic fallback): blueprint frames authored for a
+    non-composite example have fewer blanks than this word's parts
+    (pronoun inserted before the auxiliary). Missing targets slot in
+    adjacent to the blanks in part order instead of erroring."""
+    import pytest
+
+    from services.exercise_writer import _fallback_sentence_segments
+
+    def _t(part_index, text, role=None, base_word=None):
+        return {"part_index": part_index, "text": text, "role": role,
+                "base_word": base_word, "base_word_id": None, "word_form_id": None}
+
+    # Missing before: pronoun (0) inserted before blank 1 (auxiliary).
+    segments = _fallback_sentence_segments(
+        [
+            {"kind": "blank", "id": "b1", "partIndex": 1},
+            {"kind": "blank", "id": "b2", "partIndex": 2},
+            {"kind": "word", "text": "mucho"},
+        ],
+        [_t(0, "me", role="pronoun"), _t(1, "he"), _t(2, "levantado")],
+    )
+    assert [(s["text"], s["part_index"]) for s in segments] == [
+        ("me", 0), ("he", 1), ("levantado", 2), ("mucho", -1),
+    ]
+    assert segments[0]["category_slug"] == "pronoun"
+
+    # Missing after: trailing part emitted right after the last blank,
+    # before following frame words.
+    segments = _fallback_sentence_segments(
+        [
+            {"kind": "blank", "id": "b0", "partIndex": 0},
+            {"kind": "blank", "id": "b1", "partIndex": 1},
+            {"kind": "word", "text": "ayer"},
+        ],
+        [_t(0, "he"), _t(1, "levantado"), _t(2, "temprano")],
+    )
+    assert [(s["text"], s["part_index"]) for s in segments] == [
+        ("he", 0), ("levantado", 1), ("temprano", 2), ("ayer", -1),
+    ]
+
+    # Excess/duplicate blanks still error explicitly.
+    with pytest.raises(ValueError, match="blank"):
+        _fallback_sentence_segments(
+            [{"kind": "blank", "partIndex": 0}, {"kind": "blank", "partIndex": 0}],
+            [_t(0, "he"), _t(1, "levantado")],
+        )
+    with pytest.raises(ValueError, match="blank"):
+        _fallback_sentence_segments(
+            [{"kind": "blank", "partIndex": 0}, {"kind": "blank", "partIndex": 1},
+             {"kind": "blank", "partIndex": 2}],
+            [_t(0, "he"), _t(1, "levantado")],
+        )
+
+
+def test_write_sentence_example_row_filter_keeps_original_blueprint_row(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Gap 1 (sentence path): example-row blueprint (frame nouns agua/libro,
+    target mesa absent, form only at the agua row) writes one cell using
+    THAT row's blueprint sentence frame, labelled with the target word."""
+    import uuid as _uuid
+
+    from crud.table_data import (
+        get_or_create_base_word,
+        get_or_create_word_form,
+        get_or_create_word_rule_assignment,
+    )
+    from models.exercise_table_cells import ExerciseTableCell
+    from models.exercises import Exercise
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rule_rows import GrammarRuleRow
+    from models.grammar_rules import GrammarRule
+    from services.exercise_writer import get_word_exercise_detail, write_table_exercise
+
+    rule = GrammarRule(
+        name="Frame noun sentence (phase4 test)", description="frame nouns",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    rows = []
+    for pos, label in enumerate(["agua", "libro"]):
+        row = GrammarRuleRow(
+            grammar_rule_id=rule.id, label=label, description=None,
+            table_no=0, position=pos,
+        )
+        db_session.add(row)
+        rows.append(row)
+    db_session.commit()
+    for row in rows:
+        db_session.refresh(row)
+
+    def _cell(word_text):
+        return {"slots": [{"kind": "sentenceTransformation", "value": word_text,
+                            "sentence": [
+                                {"kind": "blank", "id": "b0", "partIndex": 0},
+                                {"kind": "word", "text": "grande"}]}],
+                "value": [word_text]}
+
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "sentenceTransformation",
+            "example": {"table": {
+                "rows": [{"label": "agua"}, {"label": "libro"}],
+                "columns": [{"label": "mesa"}],
+                "cells": [[_cell("mesa")], [_cell("libro")]],
+            }},
+        }]},
+    ))
+    db_session.commit()
+
+    get_or_create_base_word(db_session, "agua", language_es.id, word_category.id)
+    get_or_create_base_word(db_session, "libro", language_es.id, word_category.id)
+    mesa = get_or_create_base_word(db_session, "mesa", language_es.id, word_category.id)
+    assignment = get_or_create_word_rule_assignment(db_session, mesa.id, rule.id)
+    get_or_create_word_form(db_session, assignment.id, rows[0].id, "mesa")
+    step = _step(db_session, language_es, language_en, word_category, number=17)
+
+    result = write_table_exercise(
+        db_session, mesa, rule, blueprint_index=0, step_id=step.id,
+    )
+    assert result["created"] is True, result
+    assert result["cells"] == 1
+    exercise = db_session.get(Exercise, _uuid.UUID(result["exercise_id"]))
+    cells = db_session.query(ExerciseTableCell).filter_by(exercise_id=exercise.id).all()
+    assert [c.value for c in cells] == ["mesa"]
+    detail = get_word_exercise_detail(db_session, mesa, exercise.id)
+    assert [r["label"] for r in detail["rows"]] == ["mesa"]
+    assert detail["rows"][0]["cells"][0]["sentence"] == "mesa grande"
+
+
+def test_write_reuses_identical_exercise_after_hash_drift(
+    db_session, grammar_rule, table_env
+):
+    """Dedupe: if an existing draft's content_hash no longer matches
+    (historical hash drift), the writer reuses the semantically identical
+    exercise instead of duplicating it."""
+    import uuid as _uuid
+
+    from models.exercises import Exercise
+    from services.exercise_writer import write_table_exercise
+
+    first = write_table_exercise(
+        db_session, table_env["word"], grammar_rule,
+        blueprint_index=0, step_id=table_env["step"].id,
+    )
+    assert first["created"] is True, first
+    exercise = db_session.get(Exercise, _uuid.UUID(first["exercise_id"]))
+    exercise.content_hash = "drifted-hash-from-older-code"
+    db_session.commit()
+
+    second = write_table_exercise(
+        db_session, table_env["word"], grammar_rule,
+        blueprint_index=0, step_id=table_env["step"].id,
+    )
+    assert second["created"] is False
+    assert second["exercise_id"] == first["exercise_id"]
+    assert db_session.query(Exercise).filter_by(
+        grammar_rule_id=grammar_rule.id, scenario_step_id=table_env["step"].id
+    ).count() == 1
+
+
+def test_write_flat_quantifiers_variant_selection_explicit_error(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Gap 1 live shape: legacy flat-cell variantSelection (quantifiers):
+    rows are frame nouns, target mesa has a form at one row only. The
+    writer declines explicitly (no distractor rows) instead of the old
+    misleading 'incomplete paradigm' error or a choice-less exercise."""
+    import pytest
+
+    from crud.table_data import (
+        get_or_create_base_word,
+        get_or_create_word_form,
+        get_or_create_word_rule_assignment,
+    )
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rule_rows import GrammarRuleRow
+    from models.grammar_rules import GrammarRule
+    from services.exercise_writer import write_table_exercise
+
+    rule = GrammarRule(
+        name="Quantifiers mucho, poco (phase4 test)", description="quantifiers",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    rows = []
+    for pos, label in enumerate(["agua", "libros"]):
+        row = GrammarRuleRow(
+            grammar_rule_id=rule.id, label=label, description=None,
+            table_no=0, position=pos,
+        )
+        db_session.add(row)
+        rows.append(row)
+    db_session.commit()
+    for row in rows:
+        db_session.refresh(row)
+
+    def _flat(row_id, value, noun):
+        return {"rowId": row_id, "value": value, "columnId": "c1",
+                "sentence": [{"kind": "blank", "id": f"b-{row_id}"},
+                             {"kind": "word", "text": noun}],
+                "baseWordIndex": 0}
+
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "variantSelection",
+            "example": {"table": {
+                "rows": [{"id": "r1", "label": "agua", "translation": "water"},
+                         {"id": "r2", "label": "libros", "translation": "books"}],
+                "columns": [{"id": "c1", "label": "mucho", "translation": "a lot of"}],
+                "baseWords": ["mucho"],
+                "cells": [_flat("r1", "mucha", "agua"), _flat("r2", "muchos", "libros")],
+            }},
+        }]},
+    ))
+    db_session.commit()
+
+    mesa = get_or_create_base_word(db_session, "mesa", language_es.id, word_category.id)
+    assignment = get_or_create_word_rule_assignment(db_session, mesa.id, rule.id)
+    get_or_create_word_form(db_session, assignment.id, rows[0].id, "mesa")
+    step = _step(db_session, language_es, language_en, word_category, number=18)
+
+    with pytest.raises(ValueError, match="single target row"):
+        write_table_exercise(
+            db_session, mesa, rule, blueprint_index=0, step_id=step.id,
+        )
+    db_session.rollback()
+
+
 def test_approve_exercises_bulk(db_session, grammar_rule, table_env):
     import uuid
 
@@ -1337,6 +1980,76 @@ def test_write_sentence_gap_choice_with_generator_and_stubs(
     assert outcome["approved"] == [str(exercise.id)]
 
 
+def test_eligible_generation_words_counts_item_family_drafts(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Gap 5: picker drafts/approved counts use the full linkage union
+    (item-family via sentence segments), not only the column axis — the
+    gap-choice draft (no axes) counts once even though mesa is both
+    target segment and frame segment of the same sentence."""
+    from crud.table_data import get_or_create_base_word
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rules import GrammarRule
+    from models.word_tasks import WordTask
+    from services.exercise_writer import approve_word_drafts, write_table_exercise
+    from services.word_paradigm_ensure import eligible_generation_words
+
+    rule = GrammarRule(
+        name="Gender gap counts (phase4 test)", description="gender",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "sentenceGapChoice",
+            "example": {"items": [{"id": "item-1", "prompt": {"kind": "sentence", "segments": []},
+                                   "response": {"kind": "singleChoice", "options": [], "correctOptionId": "a"}}]},
+        }]},
+    ))
+    db_session.commit()
+    mesa = get_or_create_base_word(db_session, "mesa", language_es.id, word_category.id)
+    step = _step(db_session, language_es, language_en, word_category, number=23)
+
+    def fake_generator(context):
+        return {
+            "segments": [
+                {"text": "La", "base_word": "el", "category_slug": "article", "is_target": False, "part_index": -1},
+                {"text": "mesa", "base_word": "mesa", "category_slug": "noun", "is_target": True, "part_index": 0},
+                {"text": "es", "base_word": "ser", "category_slug": "verb", "is_target": False, "part_index": -1},
+            ],
+            "options": ["mesa", "casa", "libro"],
+            "wrong_sentences": [],
+        }
+
+    result = write_table_exercise(
+        db_session, mesa, rule, blueprint_index=0, step_id=step.id,
+        sentence_generator=fake_generator,
+    )
+    assert result["created"] is True, result
+    db_session.add(WordTask(
+        base_word_id=mesa.id, trigger="manual_form", depth=1, status="partial",
+        details={"suitability_review": {"chosen": [{
+            "grammar_rule_id": str(rule.id), "blueprint_index": 0,
+            "step_id": str(step.id), "kind": "sentenceGapChoice",
+            "band": "accept", "probability": 0.95,
+        }]}},
+    ))
+    db_session.commit()
+
+    (entry,) = [w for w in eligible_generation_words(db_session) if w["word_text"] == "mesa"]
+    assert entry["drafts_count"] == 1
+    assert entry["approved_count"] == 0
+
+    approve_word_drafts(db_session, mesa.id)
+    (entry,) = [w for w in eligible_generation_words(db_session) if w["word_text"] == "mesa"]
+    assert entry["drafts_count"] == 0
+    assert entry["approved_count"] == 1
+
+
 def test_write_correct_error_with_generator(
     db_session, language_es, language_en, word_category, grammar_rule
 ):
@@ -1523,3 +2236,112 @@ def test_process_sentence_stubs_batch_with_fake_runner(
     db_session.refresh(task_q)
     assert task_p.status == "done"
     assert task_q.status == "pending" and "boom" in (task_q.last_error or "")
+
+
+def _article_rule(db_session, language_es, article_category, canonical_rule_id, name):
+    from models.grammar_rules import GrammarRule
+
+    rule = GrammarRule(
+        name=name, description=name, language_id=language_es.id,
+        word_category_id=article_category.id, canonical_rule_id=canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    return rule
+
+
+def test_sentence_stub_light_seed_token_assigns_single_covering_rule(
+    db_session, language_es, word_category, grammar_rule
+):
+    """Gap 1 / §7.2 step 4: `la` (es article seed) missing from the lexicon
+    is filed as article — not the suggested noun — assigned to the single
+    covering article rule (assignment only, no forms), task stays
+    pending/needs_review with suggested_rule_id."""
+    from models.word_categories import WordCategory
+    from models.word_rule_assignments import WordRuleAssignment
+    from models.word_tasks import WordTask
+    from services.sentence_persistence import ensure_segment_base_word
+
+    article = WordCategory(name="Articles", slug="article")
+    db_session.add(article)
+    db_session.commit()
+    db_session.refresh(article)
+    rule = _article_rule(
+        db_session, language_es, article, grammar_rule.canonical_rule_id,
+        "Definite articles (phase4 test)",
+    )
+
+    # Surface 'La' in a noun sentence: lemma 'la', suggested category noun.
+    word, created = ensure_segment_base_word(
+        db_session, language_id=language_es.id, lemma="la", surface="La",
+        suggested_category_id=word_category.id, reason="test sentence",
+    )
+    db_session.commit()
+    assert created is True
+    assert word.word_category_id == article.id
+    assignment = db_session.query(WordRuleAssignment).filter_by(base_word_id=word.id).one()
+    assert assignment.grammar_rule_id == rule.id
+    task = db_session.query(WordTask).filter_by(base_word_id=word.id).one()
+    assert task.status == "pending" and task.trigger == "sentence_stub"
+    assert task.suggested_rule_id == rule.id
+    assert task.suggested_category_id == article.id
+    assert task.details["needs_review"] is True
+    assert task.details["light_assignment"] == {
+        "category_slug": "article", "rule_id": str(rule.id),
+    }
+
+
+def test_sentence_stub_light_seed_token_multiple_rules_no_assignment(
+    db_session, language_es, word_category, grammar_rule
+):
+    """Gap 1: with several covering rules the deterministic-only sub-path
+    assigns nothing (no decider inside the writer transaction), but the
+    stub is still filed under the LIGHT seed category."""
+    from models.word_categories import WordCategory
+    from models.word_rule_assignments import WordRuleAssignment
+    from models.word_tasks import WordTask
+    from services.sentence_persistence import ensure_segment_base_word
+
+    article = WordCategory(name="Articles", slug="article")
+    db_session.add(article)
+    db_session.commit()
+    db_session.refresh(article)
+    _article_rule(db_session, language_es, article, grammar_rule.canonical_rule_id, "Articles A")
+    _article_rule(db_session, language_es, article, grammar_rule.canonical_rule_id, "Articles B")
+
+    word, created = ensure_segment_base_word(
+        db_session, language_id=language_es.id, lemma="la",
+        suggested_category_id=word_category.id, reason="test sentence",
+    )
+    db_session.commit()
+    assert created is True
+    assert word.word_category_id == article.id
+    assert db_session.query(WordRuleAssignment).filter_by(base_word_id=word.id).count() == 0
+    task = db_session.query(WordTask).filter_by(base_word_id=word.id).one()
+    assert task.status == "pending"
+    assert task.suggested_rule_id is None
+    assert task.details["light_assignment"] == {"category_slug": "article", "rule_id": None}
+
+
+def test_sentence_stub_non_seed_token_unchanged(
+    db_session, language_es, word_category, grammar_rule
+):
+    """Gap 1 regression: a non-seed open-class token keeps the old bare
+    stub behaviour — suggested category stands, no assignment, no
+    light_assignment details."""
+    from models.word_rule_assignments import WordRuleAssignment
+    from models.word_tasks import WordTask
+    from services.sentence_persistence import ensure_segment_base_word
+
+    word, created = ensure_segment_base_word(
+        db_session, language_id=language_es.id, lemma="hoy",
+        suggested_category_id=word_category.id, reason="test sentence",
+    )
+    db_session.commit()
+    assert created is True
+    assert word.word_category_id == word_category.id
+    assert db_session.query(WordRuleAssignment).filter_by(base_word_id=word.id).count() == 0
+    task = db_session.query(WordTask).filter_by(base_word_id=word.id).one()
+    assert task.status == "pending" and task.suggested_rule_id is None
+    assert "light_assignment" not in (task.details or {})

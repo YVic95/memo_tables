@@ -111,10 +111,15 @@ def eligible_generation_words(db: Session) -> list[dict]:
         chosen = chosen_triples(task)
         if chosen:
             latest_by_word[task.base_word_id] = (task, chosen)
-    from sqlalchemy import func
+    from services.exercise_linkage import exercise_status_counts_by_word
 
-    from models.exercise_axes import ExerciseAxis
-    from models.exercises import Exercise
+    # Draft/approved counts over ALL linkage paths (column axis + item
+    # family), matching list_word_exercises/approve — one batched sweep
+    # instead of a per-word column-only query (mesa's translation drafts
+    # were invisible in the picker under the old count).
+    status_counts_by_word = exercise_status_counts_by_word(
+        db, list(latest_by_word)
+    )
 
     words: list[dict] = []
     for word_id, (task, chosen) in latest_by_word.items():
@@ -134,17 +139,7 @@ def eligible_generation_words(db: Session) -> list[dict]:
             .filter(WordRuleAssignment.base_word_id == word.id)
             .count()
         )
-        status_counts = {
-            status: count
-            for status, count in db.query(Exercise.status, func.count(Exercise.id))
-            .join(ExerciseAxis, ExerciseAxis.exercise_id == Exercise.id)
-            .filter(
-                ExerciseAxis.base_word_id == word.id,
-                ExerciseAxis.side == "column",
-            )
-            .group_by(Exercise.status)
-            .all()
-        }
+        status_counts = status_counts_by_word.get(word.id, {})
         # Actual generated forms per rule, so the UI can show the words
         # themselves (label: form), not just counts.
         from models.grammar_rule_rows import GrammarRuleRow as _Row
@@ -369,9 +364,14 @@ def multiword_part_templates(db: Session, rule_id) -> list[dict]:
 
     Taken from the blueprint example with the richest parts decomposition
     (prefer wordTransformation, then table): each template part is
-    {"role", "mode", "base_word"} in cell order — e.g. pretérito perfecto:
+    {"role", "mode", "base_word", "source_kind"} in cell order — e.g. pretérito perfecto:
     [{role "verb", base_word "haber"}, {role "participle", base_word "hablar"}].
     Renumbered sequentially (slot-local indexes in examples restart at 0).
+
+    Combined blueprints (table.kinds len>1): per-part slots (one part per
+    slot) flatten across slots, each part keeping its slot's kind as
+    source_kind; whole-form slots (every slot repeats all parts) dedupe
+    to the slot matching the blueprint's scalar kind (else the first).
     """
     from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
 
@@ -393,22 +393,34 @@ def multiword_part_templates(db: Session, rule_id) -> list[dict]:
         first_cell = cells[0][0]
         if not isinstance(first_cell, dict):
             continue
+        slots = [s for s in (first_cell.get("slots") or []) if isinstance(s, dict)]
+        parts_per_slot = [
+            [p for p in (s.get("parts") or []) if isinstance(p, dict)] for s in slots
+        ]
+        whole_form = (
+            len(slots) > 1
+            and all(len(sp) > 1 for sp in parts_per_slot)
+            and len({len(sp) for sp in parts_per_slot}) == 1
+        )
+        if whole_form:
+            chosen = next(
+                (i for i, s in enumerate(slots) if s.get("kind") == kind), 0
+            )
+            slots, parts_per_slot = [slots[chosen]], [parts_per_slot[chosen]]
         parts: list[dict] = []
-        for slot in first_cell.get("slots") or []:
-            if not isinstance(slot, dict):
-                continue
-            slot_parts = slot.get("parts") or []
+        for slot, slot_parts in zip(slots, parts_per_slot):
             if slot_parts:
                 for part in slot_parts:
-                    if isinstance(part, dict):
-                        parts.append({
-                            "role": part.get("role"),
-                            "mode": part.get("mode"),
-                            "base_word": part.get("baseWord"),
-                        })
+                    parts.append({
+                        "role": part.get("role"),
+                        "mode": part.get("mode"),
+                        "base_word": part.get("baseWord"),
+                        "source_kind": slot.get("kind"),
+                    })
             elif isinstance(slot.get("value"), str) and " " in slot["value"].strip():
                 for token in slot["value"].split():
-                    parts.append({"role": None, "mode": None, "base_word": None})
+                    parts.append({"role": None, "mode": None, "base_word": None,
+                                  "source_kind": slot.get("kind")})
         if len(parts) >= 2 and priority[kind] < best_priority:
             best = parts
             best_priority = priority[kind]
