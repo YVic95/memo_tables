@@ -16,9 +16,12 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from graphs.category_table_config import is_light_class_slug
 from models.base_words import BaseWord
+from models.grammar_rules import GrammarRule
 from models.word_categories import WordCategory
 from models.word_forms import WordForm
 from models.word_rule_assignments import WordRuleAssignment
@@ -183,6 +186,17 @@ def assess_word_state(db: Session, word: BaseWord) -> WordStateAssessment:
         )
         .all()
     )
+    if not accepted_translation_only and has_translation and slug and is_light_class_slug(slug):
+        # Rule-less light categories (no grammar rules exist for them)
+        # complete on translation alone — the simplified pipeline.
+        has_covering_rule = db.query(GrammarRule.id).filter(
+            GrammarRule.language_id == word.language_id,
+            or_(
+                GrammarRule.word_category_id == word.word_category_id,
+                GrammarRule.secondary_word_category_id == word.word_category_id,
+            ),
+        ).first() is not None
+        accepted_translation_only = not has_covering_rule
     missing: list[str] = []
     if not has_translation:
         missing.append("translation")

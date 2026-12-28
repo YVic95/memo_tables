@@ -19,6 +19,7 @@ the later full run still picks it up.
 
 import uuid
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from crud.table_data import get_or_create_base_word, get_or_create_word_rule_assignment
@@ -30,6 +31,24 @@ from models.sentences import Sentence
 from models.word_categories import WordCategory
 
 _TRAILING_PUNCT = ".,:;!?()"
+
+
+def _profile_guess_slug(db: Session, language_id: uuid.UUID, lemma: str) -> str | None:
+    """Best-guess category slug from the language profile's configured
+    stub_morphology_rules (explicit words first, then suffix rules in
+    profile order). All language-specific shapes live in profile data —
+    this consumer stays language-agnostic. None when no rule matches."""
+    from services.language_profiles import get_profile
+
+    rules = get_profile(db, language_id).stub_morphology_rules
+    w = lemma.casefold()
+    explicit = rules.get("explicit_words") or {}
+    if w in explicit:
+        return explicit[w]
+    for rule in rules.get("rules") or ():
+        if len(w) >= rule["min_length"] and w.endswith(tuple(rule["suffixes"])):
+            return rule["slug"]
+    return None
 
 
 def _light_seed_category_slug(db: Session, language_id: uuid.UUID, lemma: str) -> tuple[str | None, uuid.UUID | None]:
@@ -68,17 +87,34 @@ def ensure_segment_base_word(
     category_slug: str | None = None,
     suggested_category_id: uuid.UUID | None = None,
     reason: str | None = None,
+    classifier=None,
 ) -> tuple[BaseWord, bool]:
     """Resolve a segment lemma to a BaseWord, creating a depth-1 stub when
     missing. Returns (word, created_stub). Lookup is by (language, lemma)
-    across categories first (segment lemmas come from generated content,
-    not a lemmatizer — plan §7.2 step 1)."""
-    lemma = (lemma or "").strip()
+    across categories first, case-insensitively (segment lemmas come from
+    generated content, not a lemmatizer — plan §7.2 step 1; sentence-initial
+    'Camino' must reuse the 'camino' row, not duplicate it).
+
+    Stub category resolution (plan §7.2 option A): LIGHT seed inventory is
+    deterministic and wins outright. Otherwise the generator's category_slug
+    or the language profile's stub_morphology_rules are only SUGGESTIONS:
+    when a classifier hook is wired (the Step-2 decider classification — see
+    services.word_classification.make_stub_classifier) it makes the actual
+    decision and its report is stored in the task details, so the later full
+    pipeline run reuses it and skips re-classifying. Without a classifier the
+    best suggestion is filed provisionally (needs_review); the caller's
+    suggested category (usually the rule's) is the last resort. The source
+    and any suggestion are recorded in the task details.
+    """
+    lemma = (lemma or "").strip().strip(_TRAILING_PUNCT)
     if not lemma:
         raise ValueError("segment lemma must be non-empty")
     existing = (
         db.query(BaseWord)
-        .filter_by(language_id=language_id, text=lemma)
+        .filter(
+            BaseWord.language_id == language_id,
+            func.lower(BaseWord.text) == lemma.casefold(),
+        )
         .order_by(BaseWord.id)
         .first()
     )
@@ -87,19 +123,64 @@ def ensure_segment_base_word(
 
     # §7.2 step 4 sub-path trigger: known LIGHT seed-inventory membership
     # deterministically wins over the guessed category (seeds are disjoint
-    # across categories). Otherwise the generator's category_slug, else
-    # the caller's suggested category (usually the rule's), stands.
+    # across categories).
     seed_slug, seed_category_id = _light_seed_category_slug(db, language_id, lemma)
 
-    category_id = suggested_category_id
+    # Suggestion only: generator guess, else profile morphology rules.
+    suggestion_slug = None
+    suggestion_source = None
     if category_slug:
         category = (
             db.query(WordCategory).filter_by(slug=category_slug.strip()).first()
         )
         if category is not None:
-            category_id = category.id
+            suggestion_slug = category.slug
+            suggestion_source = "segment_guess"
+    if suggestion_slug is None:
+        suggestion_slug = _profile_guess_slug(db, language_id, lemma)
+        if suggestion_slug is not None:
+            suggestion_source = "profile_rules"
+
+    # The decider decides (Step-2 classification, run here at stub creation
+    # so the later full pipeline run can reuse the stored report and skip
+    # re-classifying). Classifier returns a slug or a classify report dict.
+    classification_report = None
+    classifier_slug = None
+    if classifier is not None and seed_category_id is None:
+        try:
+            result = classifier(lemma, reason, suggestion_slug)
+        except Exception:
+            result = None
+        if isinstance(result, dict):
+            classification_report = {
+                k: result.get(k)
+                for k in ("primary_slug", "status", "candidates", "primary",
+                          "top_probability", "margin", "language_check")
+                if k in result
+            }
+            classifier_slug = result.get("primary_slug")
+        elif isinstance(result, str):
+            classifier_slug = result
+
+    category_id = suggested_category_id
+    category_source = "rule_inherited"
+    decided_slug = None
+    if classifier_slug:
+        decided = db.query(WordCategory).filter_by(slug=classifier_slug).first()
+        if decided is not None:
+            decided_slug = decided.slug
+    if decided_slug is not None:
+        category_id = db.query(WordCategory).filter_by(slug=decided_slug).first().id
+        category_source = "classifier"
+    elif suggestion_slug:
+        suggested_row = db.query(WordCategory).filter_by(slug=suggestion_slug).first()
+        if suggested_row is not None:
+            category_id = suggested_row.id
+            category_source = suggestion_source
     if seed_category_id is not None:
         category_id = seed_category_id
+        category_source = "seed"
+        classification_report = None
     if category_id is None:
         raise ValueError(
             f"no category guess available for sentence segment lemma {lemma!r}"
@@ -140,7 +221,14 @@ def ensure_segment_base_word(
         "needs_review": True,
         "surface": surface or lemma,
         "source": reason,
+        "category_source": category_source,
     }
+    if suggestion_slug is not None:
+        details["category_suggestion"] = suggestion_slug
+    if classification_report is not None:
+        # Stored Step-2 report: the later full pipeline run reuses this
+        # instead of re-classifying (see word_ingestion_run).
+        details["classification"] = classification_report
     if light_assignment is not None:
         details["light_assignment"] = light_assignment
     get_or_create_task(
@@ -165,6 +253,7 @@ def persist_sentence(
     grammar_rule_id: uuid.UUID,
     segments: list[dict],
     template: str | None = None,
+    classifier=None,
 ) -> tuple[Sentence, list[SentenceSegment], list[uuid.UUID]]:
     """Insert one Sentence + its segments (stub-creating missing lemmas).
 
@@ -209,6 +298,7 @@ def persist_sentence(
                 category_slug=seg.get("category_slug"),
                 suggested_category_id=word_category_id,
                 reason=f"sentence for rule {rule.name if rule else grammar_rule_id}: {sentence.template}",
+                classifier=classifier,
             )
             base_word_id = word.id
             if created:

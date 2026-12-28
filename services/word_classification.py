@@ -207,3 +207,31 @@ def classify_word(
         "language_check": language_check,
         "escalation_trail": result.get("escalation_trail"),
     }
+
+
+def make_stub_classifier(db: Session, language_id: uuid.UUID, native_language_id: uuid.UUID | None = None):
+    """Classifier hook for sentence-stub creation (plan §7.2 option A).
+
+    Runs the Step-2 classification (decision model) for an unknown sentence
+    token, with the caller's suggestion (generator guess / profile rules)
+    passed as context. Returns the full classify report; sentence
+    persistence stores it on the stub task so the later full pipeline run
+    reuses it and skips re-classifying. Decisions are not logged to the
+    decision table here (log_decisions=False): stub creation runs inside
+    the exercise-writer transaction, which must not commit mid-flight.
+    """
+
+    def _classify(lemma: str, reason: str | None = None, suggestion: str | None = None):
+        context = reason or ""
+        if suggestion:
+            context = f"{context} (profile/generator suggestion: {suggestion})".strip()
+        return classify_word(
+            db,
+            lemma,
+            language_id=language_id,
+            native_language_id=native_language_id,
+            context_sentence=context or None,
+            log_decisions=False,
+        )
+
+    return _classify

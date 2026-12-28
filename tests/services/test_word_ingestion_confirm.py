@@ -266,3 +266,29 @@ def test_confirm_rejects_malformed_suitability_choice(
             translation="table",
             suitability_choices=[{"band": "bogus", "accepted": True}],
         )
+
+
+def test_confirm_light_rule_less_category_translation_only_complete(
+    db_session, language_es, language_en
+):
+    """Conjunction has no covering rules: confirm completes on the
+    translation alone (simplified light pipeline)."""
+    from models.word_categories import WordCategory
+    from services.word_ingestion_confirm import confirm_word
+
+    conj = WordCategory(name="Conjunctions", slug="conjunction")
+    db_session.add(conj)
+    db_session.commit()
+    db_session.refresh(conj)
+    result = confirm_word(
+        db_session,
+        lemma_text="pero",
+        language_id=language_es.id,
+        word_category_id=conj.id,
+        native_language_id=language_en.id,
+        translation="but",
+    )
+    assert result["complete_for_class"] is True
+    assert result["missing"] == []
+    assert result["details"]["accepted_translation_only"] is True
+    assert result["details"]["no_covering_rules"] is True

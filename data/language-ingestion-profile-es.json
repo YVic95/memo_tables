@@ -367,6 +367,31 @@
     "composite",
     "particle"
   ],
+  "stub_morphology_rules": {
+    "explicit_words": {
+      "ser": "verb",
+      "ir": "verb",
+      "lugar": "noun",
+      "mujer": "noun",
+      "taller": "noun",
+      "placer": "noun",
+      "azar": "noun",
+      "animal": "noun",
+      "canal": "noun",
+      "cristal": "noun",
+      "portal": "noun",
+      "singular": "adjective",
+      "particular": "adjective"
+    },
+    "rules": [
+      {"slug": "adverb", "suffixes": ["mente"], "min_length": 7},
+      {"slug": "verb", "suffixes": ["ando", "endo", "iendo"], "min_length": 5},
+      {"slug": "verb", "suffixes": ["ar", "er", "ir"], "min_length": 4},
+      {"slug": "noun", "suffixes": ["ción", "sión", "xión", "dad", "tad", "ez", "eza", "ura", "umbre", "tud"], "min_length": 4},
+      {"slug": "adjective", "suffixes": ["oso", "osa", "osos", "osas", "ico", "ica", "ivo", "iva", "able", "ible", "ario", "aria", "arios", "arias"], "min_length": 4},
+      {"slug": "adjective", "suffixes": ["al"], "min_length": 5}
+    ]
+  },
   "lemma_form_note": "For inflected nouns and adjectives, return the singular masculine/base form where that is the dictionary convention; for a contractible form, return its base form.",
   "reflexive_lemma_suffixes": [
     "se"

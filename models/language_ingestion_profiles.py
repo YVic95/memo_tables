@@ -8,8 +8,8 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from database import Base
 
 
-def _json_column():
-    return Column(JSON().with_variant(JSONB, "postgresql"), nullable=False)
+def _json_column(**kwargs):
+    return Column(JSON().with_variant(JSONB, "postgresql"), nullable=False, **kwargs)
 
 
 class LanguageIngestionProfile(Base):
@@ -29,6 +29,7 @@ class LanguageIngestionProfile(Base):
     pattern_guidance = _json_column()
     word_subtypes = _json_column()
     light_categories = _json_column()
+    stub_morphology_rules = _json_column(default=dict)
     lemma_form_note = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at = Column(

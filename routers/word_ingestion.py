@@ -774,6 +774,12 @@ def write_table_exercise_endpoint(
             target_language_name=(_lang.name if _lang else "") or "the target language",
             category_slugs=[c.slug for c in db.query(_WordCategory).all()],
         )
+    from services.stub_processing import _native_language_id
+    from services.word_classification import make_stub_classifier
+
+    stub_classifier = make_stub_classifier(
+        db, word.language_id, _native_language_id(db, word.language_id)
+    )
     try:
         return write_table_exercise(
             db,
@@ -782,6 +788,7 @@ def write_table_exercise_endpoint(
             blueprint_index=body.blueprint_index,
             step_id=body.step_id,
             sentence_generator=sentence_generator,
+            stub_classifier=stub_classifier,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -820,8 +827,15 @@ def write_chosen_table_exercises_endpoint(base_word_id: uuid.UUID, user: Admin, 
             target_language_name=(_lang.name if _lang else "") or "the target language",
             category_slugs=[c.slug for c in db.query(_WordCategory).all()],
         )
+    from services.stub_processing import _native_language_id
+    from services.word_classification import make_stub_classifier
+
+    stub_classifier = make_stub_classifier(
+        db, word.language_id, _native_language_id(db, word.language_id)
+    )
     return write_chosen_table_exercises(
-        db, word, chosen, sentence_generator=sentence_generator
+        db, word, chosen, sentence_generator=sentence_generator,
+        stub_classifier=stub_classifier,
     )
 
 

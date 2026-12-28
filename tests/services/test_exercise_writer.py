@@ -2333,3 +2333,109 @@ def test_sentence_stub_non_seed_token_unchanged(
     task = db_session.query(WordTask).filter_by(base_word_id=word.id).one()
     assert task.status == "pending" and task.suggested_rule_id is None
     assert "light_assignment" not in (task.details or {})
+
+
+def test_sentence_stub_profile_rule_files_infinitive_as_verb(
+    db_session, language_es, word_category
+):
+    """Regression: an unknown infinitive token in a noun-rule sentence is
+    filed by the language profile's stub rules (verb), not inherited from
+    the suggested (rule) category."""
+    from models.word_categories import WordCategory
+    from models.word_tasks import WordTask
+    from services.sentence_persistence import ensure_segment_base_word
+
+    verb = WordCategory(name="Verbs", slug="verb")
+    db_session.add(verb)
+    db_session.commit()
+    db_session.refresh(verb)
+    word, created = ensure_segment_base_word(
+        db_session, language_id=language_es.id, lemma="correr",
+        suggested_category_id=word_category.id, reason="test sentence",
+    )
+    db_session.commit()
+    assert created is True
+    assert word.word_category_id == verb.id
+    task = db_session.query(WordTask).filter_by(base_word_id=word.id).one()
+    assert task.suggested_category_id == verb.id
+    assert task.details["category_source"] == "profile_rules"
+
+
+def test_sentence_stub_profile_rule_files_noun_suffix_as_noun(
+    db_session, language_es, word_category
+):
+    """Profile noun-suffix rule wins over the suggested verb category."""
+    from models.word_categories import WordCategory
+    from services.sentence_persistence import ensure_segment_base_word
+
+    verb = WordCategory(name="Verbs", slug="verb")
+    db_session.add(verb)
+    db_session.commit()
+    db_session.refresh(verb)
+    word, created = ensure_segment_base_word(
+        db_session, language_id=language_es.id, lemma="información",
+        suggested_category_id=verb.id, reason="test sentence",
+    )
+    db_session.commit()
+    assert created is True
+    assert word.word_category_id == word_category.id
+
+
+def test_sentence_stub_lookup_is_case_insensitive(
+    db_session, language_es, word_category
+):
+    """Sentence-initial 'Camino' reuses the existing 'camino' row instead
+    of creating a capitalized duplicate stub."""
+    from crud.table_data import get_or_create_base_word
+    from services.sentence_persistence import ensure_segment_base_word
+
+    existing = get_or_create_base_word(
+        db_session, "camino", language_es.id, word_category.id
+    )
+    db_session.commit()
+    word, created = ensure_segment_base_word(
+        db_session, language_id=language_es.id, lemma="Camino", surface="Camino",
+        suggested_category_id=word_category.id, reason="test sentence",
+    )
+    assert created is False
+    assert word.id == existing.id
+
+
+def test_sentence_stub_classifier_decides_over_profile_suggestion(
+    db_session, language_es, word_category
+):
+    """Rules only suggest: the wired classifier (Step-2 decider) makes the
+    actual category call, receives the profile suggestion, and its report
+    is stored on the stub task for the later full run to reuse."""
+    from models.word_categories import WordCategory
+    from models.word_tasks import WordTask
+    from services.sentence_persistence import ensure_segment_base_word
+
+    verb = WordCategory(name="Verbs", slug="verb")
+    db_session.add(verb)
+    db_session.commit()
+    db_session.refresh(verb)
+    calls = []
+
+    def fake_classifier(lemma, reason, suggestion):
+        calls.append((lemma, suggestion))
+        return {
+            "primary_slug": "noun", "status": "confident",
+            "candidates": [{"slug": "noun", "probability": 0.97}],
+            "primary": {"slug": "noun"}, "top_probability": 0.97,
+            "margin": 0.8, "language_check": {"status": "target"},
+        }
+
+    word, created = ensure_segment_base_word(
+        db_session, language_id=language_es.id, lemma="correr",
+        suggested_category_id=verb.id, reason="test sentence",
+        classifier=fake_classifier,
+    )
+    db_session.commit()
+    assert created is True
+    assert calls == [("correr", "verb")]  # profile infinitive suggestion passed in
+    assert word.word_category_id == word_category.id  # noun fixture: decider won
+    task = db_session.query(WordTask).filter_by(base_word_id=word.id).one()
+    assert task.details["category_source"] == "classifier"
+    assert task.details["category_suggestion"] == "verb"
+    assert task.details["classification"]["primary_slug"] == "noun"

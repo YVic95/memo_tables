@@ -96,3 +96,16 @@ def test_language_aware_part_validation_uses_profile_not_pydantic(db_session, la
 
     blueprint.example["table"]["cells"][0][0]["slots"][0]["parts"][0]["value"] = "te"
     validate_blueprint_profile_parts(blueprint, profile)
+
+
+def test_spanish_profile_stub_rules_normalized(db_session, language_es):
+    profile = get_profile(db_session, language_es.id)
+    assert profile.stub_morphology_rules["explicit_words"]["lugar"] == "noun"
+    assert profile.stub_morphology_rules["rules"]
+
+
+def test_profile_payload_rejects_bad_stub_rules():
+    with pytest.raises(ValueError, match="stub_morphology_rules"):
+        validate_profile_payload({
+            "stub_morphology_rules": {"rules": [{"slug": "bogus", "suffixes": ["x"]}]},
+        })

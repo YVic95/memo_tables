@@ -20,6 +20,7 @@ class LanguageProfile:
     pattern_guidance: dict[str, str]
     word_subtypes: dict[str, frozenset[str]]
     light_categories: tuple[str, ...]
+    stub_morphology_rules: dict[str, Any]
     lemma_form_note: str | None = None
 
     @property
@@ -43,6 +44,7 @@ def _normalized(row: ProfileRow | None, language_id: Any) -> LanguageProfile:
             pattern_guidance={},
             word_subtypes={},
             light_categories=(),
+            stub_morphology_rules={"explicit_words": {}, "rules": ()},
         )
 
     seeds = row.seed_inventories or {}
@@ -52,7 +54,13 @@ def _normalized(row: ProfileRow | None, language_id: Any) -> LanguageProfile:
     guidance = row.pattern_guidance or {}
     subtypes = row.word_subtypes or {}
     categories = row.light_categories or []
-    from graphs.category_table_config import is_light_class_slug
+    stub_rules = row.stub_morphology_rules or {}
+    from graphs.category_table_config import (
+        FULL_CLASS_SLUGS,
+        LIGHT_CLASS_SLUGS,
+        STUB_CLASS_SLUGS,
+        is_light_class_slug,
+    )
 
     if not isinstance(seeds, dict) or not all(
         isinstance(k, str) and isinstance(v, list) and all(isinstance(x, str) for x in v)
@@ -94,6 +102,43 @@ def _normalized(row: ProfileRow | None, language_id: Any) -> LanguageProfile:
         raise ValueError("Invalid auxiliary_words profile data")
     if row.lemma_form_note is not None and not isinstance(row.lemma_form_note, str):
         raise ValueError("Invalid lemma_form_note profile data")
+    known_slugs = FULL_CLASS_SLUGS | LIGHT_CLASS_SLUGS | STUB_CLASS_SLUGS
+    if (
+        not isinstance(stub_rules, dict)
+        or set(stub_rules) - {"explicit_words", "rules"}
+        or not isinstance(stub_rules.get("explicit_words", {}), dict)
+        or not all(
+            isinstance(k, str) and isinstance(v, str) and v in known_slugs
+            for k, v in (stub_rules.get("explicit_words") or {}).items()
+        )
+        or not isinstance(stub_rules.get("rules", []), list)
+    ):
+        raise ValueError("Invalid stub_morphology_rules profile data")
+    normalized_rules = []
+    for rule in stub_rules.get("rules") or []:
+        if (
+            not isinstance(rule, dict)
+            or set(rule) - {"slug", "suffixes", "min_length"}
+            or rule.get("slug") not in known_slugs
+            or not isinstance(rule.get("suffixes"), list)
+            or not rule["suffixes"]
+            or not all(isinstance(s, str) and s for s in rule["suffixes"])
+            or not isinstance(rule.get("min_length", 0), int)
+            or isinstance(rule.get("min_length", 0), bool)
+            or rule.get("min_length", 0) < 0
+        ):
+            raise ValueError("Invalid stub_morphology_rules profile data")
+        normalized_rules.append({
+            "slug": rule["slug"],
+            "suffixes": tuple(s.casefold() for s in rule["suffixes"]),
+            "min_length": rule.get("min_length", 0),
+        })
+    normalized_stub_rules = {
+        "explicit_words": {
+            k.casefold(): v for k, v in (stub_rules.get("explicit_words") or {}).items()
+        },
+        "rules": tuple(normalized_rules),
+    }
 
     folded_seeds = {slug: tuple(x.casefold() for x in words) for slug, words in seeds.items()}
     ownership: dict[str, str] = {}
@@ -112,6 +157,7 @@ def _normalized(row: ProfileRow | None, language_id: Any) -> LanguageProfile:
         pattern_guidance=guidance,
         word_subtypes={k: frozenset(v) for k, v in subtypes.items()},
         light_categories=tuple(categories),
+        stub_morphology_rules=normalized_stub_rules,
         lemma_form_note=row.lemma_form_note,
     )
 
@@ -194,6 +240,7 @@ def validate_profile_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "seed_inventories", "auxiliary_words", "person_aliases",
         "reflexive_pronoun_by_person", "reflexive_lemma_suffixes",
         "pattern_guidance", "word_subtypes", "light_categories", "lemma_form_note",
+        "stub_morphology_rules",
     }
     unknown = set(payload) - allowed
     if unknown:
@@ -202,7 +249,7 @@ def validate_profile_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "seed_inventories": {}, "auxiliary_words": [], "person_aliases": {},
         "reflexive_pronoun_by_person": {}, "reflexive_lemma_suffixes": [],
         "pattern_guidance": {}, "word_subtypes": {}, "light_categories": [],
-        "lemma_form_note": None,
+        "lemma_form_note": None, "stub_morphology_rules": {},
     }
     merged = defaults | payload
     class _Probe:

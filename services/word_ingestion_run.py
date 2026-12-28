@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from graphs.category_table_config import pipeline_mode_for_slug
 from graphs.llm import DecisionError
 from models.word_categories import WordCategory
+from models.word_tasks import WordTask
 from services.word_classification import classify_word
 from services.word_lemmatization import make_generative_lemmatizer
 from services.word_lookup import (
@@ -33,6 +34,27 @@ def _category_slug(db: Session, category_id: uuid.UUID | None) -> str | None:
         return None
     row = db.get(WordCategory, category_id)
     return row.slug if row else None
+
+
+def _stored_stub_classification(db: Session, base_word_id: uuid.UUID) -> tuple[dict | None, bool]:
+    """(stored Step-2 classification report, has_sentence_stub_task) for a word.
+
+    Stub creation runs classification once and stores the report in the
+    sentence_stub task details; the full run reuses it and skips the
+    decider. Legacy stubs (created before that wiring) have the task but
+    no stored report — their filed category is an untrusted guess.
+    """
+    tasks = (
+        db.query(WordTask)
+        .filter_by(base_word_id=base_word_id, trigger="sentence_stub")
+        .order_by(WordTask.updated_at.desc())
+        .all()
+    )
+    for task in tasks:
+        report = (task.details or {}).get("classification")
+        if isinstance(report, dict) and report.get("primary_slug"):
+            return report, True
+    return None, bool(tasks)
 
 
 def _default_lemmatizer(db: Session, request: dict) -> Callable[[str], str | None]:
@@ -113,6 +135,36 @@ def run_word_ingestion_events(
         slug = _category_slug(db, lookup.base_word.word_category_id) if lookup.base_word else None
         slug = slug or _category_slug(db, request.get("word_category_id"))
         classification = None
+
+        # Sentence stubs: classification already ran at stub creation and
+        # its report is stored on the stub task — reuse it and skip the
+        # decider. Legacy stubs without a stored report have an untrusted
+        # filed category: force the classify stage even though a slug
+        # exists (the hint/filed category must not short-circuit it).
+        if lookup.base_word is not None:
+            stored, has_stub_task = _stored_stub_classification(db, lookup.base_word.id)
+            if stored is not None:
+                classification = stored
+                slug = stored["primary_slug"]
+                yield "stage_start", {"stage": "classify"}
+                yield "stage_complete", {
+                    "stage": "classify",
+                    "classification": classification,
+                    "reused": True,
+                }
+                if (classification.get("language_check") or {}).get("status") == "native_suspected":
+                    yield "done", {
+                        "route": "stopped_language",
+                        "lookup": lookup_data,
+                        "classification": classification,
+                        "message": (
+                            "Decision model believes this is a native-language word; "
+                            "ingestion stopped for admin feedback."
+                        ),
+                    }
+                    return
+            elif has_stub_task:
+                slug = None
 
         if slug is None:
             stage = "classify"

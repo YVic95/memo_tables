@@ -138,6 +138,28 @@ class TestLookupWord:
         assert result.state.accepted_translation_only
         assert result.state.missing == []
 
+    def test_rule_less_light_category_translation_only_counts_complete(
+        self, db_session, language_es, language_en
+    ):
+        """Light categories with zero covering rules (conjunction etc.)
+        complete on translation alone, without a manual acceptance flag."""
+        from models.word_categories import WordCategory
+
+        conj = WordCategory(name="Conjunctions", slug="conjunction")
+        db_session.add(conj)
+        db_session.commit()
+        db_session.refresh(conj)
+        word = get_or_create_base_word(
+            db_session, "pero", language_es.id, conj.id
+        )
+        from crud.table_data import get_or_create_word_translation
+
+        get_or_create_word_translation(db_session, word.id, language_en.id, "but")
+        result = lookup_word(db_session, "pero", language_id=language_es.id)
+        assert result.outcome == EXISTS_COMPLETE
+        assert result.state.accepted_translation_only
+        assert result.state.missing == []
+
     def test_homograph_across_categories_is_ambiguous(
         self, db_session, language_es, word_category, verb_category
     ):

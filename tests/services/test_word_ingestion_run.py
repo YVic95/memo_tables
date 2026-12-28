@@ -234,3 +234,68 @@ class TestRunEvents:
             decider=fake_decider({"is_noun": 0.9, "in_target_language": 0.02}),
         )
         assert events[-1][1]["route"] == "stopped_language"
+
+    def _stub_word(self, db_session, language_es, cats, *, classification=None):
+        from models.word_tasks import WordTask
+
+        word = get_or_create_base_word(
+            db_session, "correr", language_es.id, cats["noun"].id
+        )
+        details = {"needs_review": True, "source": "test sentence"}
+        if classification is not None:
+            details["classification"] = classification
+        db_session.add(WordTask(
+            base_word_id=word.id, trigger="sentence_stub", depth=1,
+            status="pending", reason="test sentence", details=details,
+        ))
+        db_session.commit()
+        return word
+
+    def test_stub_with_stored_classification_skips_decider(
+        self, db_session, language_es, language_en, word_category
+    ):
+        """Classification ran at stub creation (Step 2): the full run reuses
+        the stored report and must not call the decider again."""
+        cats = _seed_categories(db_session)
+        stored = {
+            "primary_slug": "article", "status": "confident",
+            "candidates": [{"slug": "article", "probability": 0.99}],
+            "primary": {"slug": "article"}, "top_probability": 0.99,
+            "margin": 0.9, "language_check": {"status": "target"},
+        }
+        self._stub_word(db_session, language_es, cats, classification=stored)
+        calls = []
+
+        def boom(state, questions):
+            calls.append(1)
+            raise AssertionError("decider must not run")
+
+        events = _events(
+            db_session,
+            {"text": "correr", "language_id": language_es.id,
+             "native_language_id": language_en.id},
+            lemmatize=lambda text: text,
+            decider=boom,
+        )
+        assert calls == []
+        assert events[-1][1]["route"] == "light"
+        assert events[-1][1]["classification"]["primary_slug"] == "article"
+        classify_events = [d for _, d in events if d.get("reused")]
+        assert classify_events and classify_events[0]["stage"] == "classify"
+
+    def test_legacy_stub_without_stored_classification_reclassifies(
+        self, db_session, language_es, language_en, word_category
+    ):
+        """Legacy stubs have no stored report: their filed category is an
+        untrusted guess, so the classify stage must run despite it."""
+        cats = _seed_categories(db_session)
+        self._stub_word(db_session, language_es, cats)
+        events = _events(
+            db_session,
+            {"text": "correr", "language_id": language_es.id,
+             "native_language_id": language_en.id},
+            lemmatize=lambda text: text,
+            decider=fake_decider({"is_article": 0.99, "in_target_language": 0.99}),
+        )
+        assert events[-1][1]["route"] == "light"
+        assert events[-1][1]["classification"]["primary_slug"] == "article"

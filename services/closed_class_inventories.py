@@ -564,6 +564,13 @@ def run_light_pipeline(
             )
             details["grammar_rule_id"] = str(rule.id)
             details["grammar_rule_name"] = rule.name
+        elif not rules:
+            # Simplified pipeline for rule-less light categories (e.g.
+            # conjunction/determiner/interjection): no covering rule or
+            # forms exist to require, so translation alone completes it.
+            details["no_covering_rules"] = True
+            if "translation" not in missing:
+                details["accepted_translation_only"] = True
         else:
             missing.append("covering_rule")
 

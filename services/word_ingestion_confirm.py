@@ -259,6 +259,13 @@ def confirm_word(
                         forms_missing += 1
                 if forms_missing:
                     missing.append("forms")
+        elif not rules:
+            # Simplified pipeline for rule-less light categories: no
+            # covering rule/forms exist to require, so a translation
+            # alone completes the word for its class.
+            details["no_covering_rules"] = True
+            if has_translation:
+                details["accepted_translation_only"] = True
         else:
             missing.append("covering_rule")
     elif mode == "full":

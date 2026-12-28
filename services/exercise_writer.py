@@ -425,8 +425,9 @@ def _fallback_sentence_segments(blueprint_segments: list, expected_targets: list
             if text:
                 segments.append({
                     "text": text,
-                    "base_word": text.strip(".,:;!?()¿¡"),
-                    "is_target": False, "part_index": -1, "category_slug": None,
+                    "base_word": str(seg.get("base_word") or text.strip(".,:;!?()¿¡")),
+                    "is_target": False, "part_index": -1,
+                    "category_slug": str(seg.get("category_slug") or "").strip() or None,
                 })
     return segments
 
@@ -491,6 +492,7 @@ def _persist_cell_sentence(
     expected_targets: list[dict],
     cell_id,
     sentence_generator=None,
+    stub_classifier=None,
 ) -> tuple[int, list[str]]:
     """Persist one cell's sentence + blank links. Returns (1, stub_word_ids)."""
     segments = _resolve_sentence_segments(
@@ -505,6 +507,7 @@ def _persist_cell_sentence(
         word_category_id=rule.word_category_id,
         grammar_rule_id=rule.id,
         segments=segments,
+        classifier=stub_classifier,
     )
     db.add(ExerciseTableCellSentence(cell_id=cell_id, sentence_id=sentence.id))
     for seg, row in zip(segments, rows):
@@ -598,7 +601,7 @@ def _resolved_table_signature(word, cell_specs) -> tuple:
     )
 
 
-def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row, sentence_generator=None) -> dict:
+def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row, sentence_generator=None, stub_classifier=None) -> dict:
     """Assemble a multiword-cell exercise from ordered single-token parts."""
     kind = blueprint.get("kind")
     templates = multiword_part_templates(db, rule.id)
@@ -926,7 +929,7 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     word=word, rule=rule, kind=kind, blueprint=blueprint,
                     row_index=row_index, row_label=row.label,
                     expected_targets=expected_targets, cell_id=cell.id,
-                    sentence_generator=sentence_generator,
+                    sentence_generator=sentence_generator, stub_classifier=stub_classifier,
                 )
                 sentences_created += created_count
                 stub_ids.extend(created_stubs)
@@ -1001,6 +1004,7 @@ def _write_sentence_table_exercise(
     step_id: uuid.UUID,
     template_row,
     sentence_generator=None,
+    stub_classifier=None,
 ) -> dict:
     """sentenceTransformation / variantSelection over the nested table
     shape: paradigm cells (+parts/options) plus a persisted sentence per
@@ -1311,7 +1315,7 @@ def _write_sentence_table_exercise(
                     word=word, rule=rule, kind=kind, blueprint=blueprint,
                     row_index=row_index, row_label=row.label,
                     expected_targets=expected_targets, cell_id=cell.id,
-                    sentence_generator=sentence_generator,
+                    sentence_generator=sentence_generator, stub_classifier=stub_classifier,
                 )
                 sentences_created += created_count
                 stub_ids.extend(created_stubs)
@@ -1401,6 +1405,7 @@ def _write_item_exercise(
     step_id: uuid.UUID,
     template_row,
     sentence_generator=None,
+    stub_classifier=None,
 ) -> dict:
     """Item-family kinds (gap/letters/correctError/translations).
 
@@ -1550,6 +1555,7 @@ def _write_item_exercise(
                 db, language_id=word.language_id,
                 word_category_id=rule.word_category_id, grammar_rule_id=rule.id,
                 segments=segments,
+                classifier=stub_classifier,
             )
             sentences_created += 1
             stubs_created.extend(str(s) for s in stub_ids)
@@ -1573,6 +1579,7 @@ def _write_item_exercise(
                 db, language_id=word.language_id,
                 word_category_id=rule.word_category_id, grammar_rule_id=rule.id,
                 segments=segments,
+                classifier=stub_classifier,
             )
             sentences_created += 1
             stubs_created.extend(str(s) for s in stub_ids)
@@ -1606,6 +1613,7 @@ def _write_item_exercise(
                 db, language_id=word.language_id,
                 word_category_id=rule.word_category_id, grammar_rule_id=rule.id,
                 segments=segments,
+                classifier=stub_classifier,
             )
             sentences_created += 1
             stubs_created.extend(str(s) for s in stub_ids)
@@ -1768,6 +1776,7 @@ def write_table_exercise(
     blueprint_index: int,
     step_id: uuid.UUID,
     sentence_generator=None,
+    stub_classifier=None,
 ) -> dict:
     """Write (or reuse) one draft exercise for word x rule x step.
 
@@ -1791,7 +1800,7 @@ def write_table_exercise(
     if kind in ITEM_KINDS:
         return _write_item_exercise(
             db, word, rule, blueprint, step_id=step_id,
-            template_row=template_row, sentence_generator=sentence_generator,
+            template_row=template_row, sentence_generator=sentence_generator, stub_classifier=stub_classifier,
         )
     if _rule_is_multiword_construction(db, rule.id):
         # Multiword cells ("he corrido") are assembled from ordered
@@ -1803,12 +1812,12 @@ def write_table_exercise(
             )
         return _write_compound_exercise(
             db, word, rule, blueprint, step_id=step_id,
-            template_row=template_row, sentence_generator=sentence_generator,
+            template_row=template_row, sentence_generator=sentence_generator, stub_classifier=stub_classifier,
         )
     if kind in SENTENCE_TABLE_KINDS:
         return _write_sentence_table_exercise(
             db, word, rule, blueprint, step_id=step_id,
-            template_row=template_row, sentence_generator=sentence_generator,
+            template_row=template_row, sentence_generator=sentence_generator, stub_classifier=stub_classifier,
         )
     if kind not in ("table", "wordTransformation"):
         raise ValueError(f"writer does not support blueprint kind {kind!r}")
@@ -2105,6 +2114,7 @@ def write_table_exercise(
 def write_chosen_table_exercises(
     db: Session, word: BaseWord, chosen: list[dict], *, forms_generator=None,
     sentence_generator=None,
+    stub_classifier=None,
 ) -> dict:
     """Write/reuse draft exercises for every chosen supported triple.
 
@@ -2153,7 +2163,7 @@ def write_chosen_table_exercises(
             result = write_table_exercise(
                 db, word, rule,
                 blueprint_index=blueprint_index, step_id=uuid.UUID(step_id),
-                sentence_generator=sentence_generator,
+                sentence_generator=sentence_generator, stub_classifier=stub_classifier,
             )
         except (LookupError, ValueError) as exc:
             # Roll back any partially inserted rows for this triple (e.g.

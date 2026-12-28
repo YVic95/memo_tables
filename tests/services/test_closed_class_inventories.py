@@ -357,6 +357,41 @@ class TestRunLightPipeline:
         assert result["forms_no_cell"] == 1
         assert "forms" not in result["missing"]
 
+    def test_rule_less_category_completes_on_translation_only(
+        self, db_session, language_es, language_en
+    ):
+        """Conjunction has no grammar rules: the simplified light pipeline
+        is translation alone (accepted_translation_only), no covering rule
+        or forms demanded."""
+        import uuid
+
+        from models.word_categories import WordCategory
+
+        conj = WordCategory(name="Conjunctions", slug="conjunction")
+        db_session.add(conj)
+        db_session.commit()
+        db_session.refresh(conj)
+        result = collect_candidates(
+            db_session,
+            language_id=language_es.id,
+            native_language_id=language_en.id,
+            category_slug="conjunction",
+        )
+        inventory_id = uuid.UUID(result["inventory_id"])
+        item = [i for i in list_items(db_session, inventory_id) if i.word_text == "pero"][0]
+        set_item_status(db_session, item, "approved")
+        summary = run_light_pipeline(
+            db_session,
+            inventory_id,
+            translator=lambda w, c: "but",
+            decider=lambda s, q: (_ for _ in ()).throw(AssertionError("no rules: no decider")),
+        )
+        assert summary["complete_for_class"] == 1
+        result0 = summary["results"][0]
+        assert "covering_rule" not in result0["missing"]
+        assert result0["accepted_translation_only"] is True
+        assert result0["no_covering_rules"] is True
+
     def test_per_item_commit_survives_later_failure_and_reports_progress(
         self, db_session, language_es, language_en, article_category, article_rule
     ):
