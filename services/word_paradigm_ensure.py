@@ -151,6 +151,7 @@ def eligible_generation_words(db: Session) -> list[dict]:
         # Composite words (cached agent decomposition): simple-rule forms
         # display as clitic + stem form when the stem paradigm exists.
         _decomp_words = cached_decomposition(db, word)
+        _profile_words = _language_profile(db, word.language_id)
         _stem_words = _stem_word_for(db, word, _decomp_words) if _decomp_words else None
         _stem_forms_by_key: dict = {}
         if _stem_words is not None:
@@ -166,12 +167,16 @@ def eligible_generation_words(db: Session) -> list[dict]:
         def _display_form(form, row, rule_id):
             if _stem_words is None:
                 return form.form
-            clitic = clitic_for_label(_decomp_words, row.label)
+            clitic = clitic_for_label(_decomp_words, row.label, _profile_words)
             composite_form = _composite_forms_by_key.get((rule_id, row.id))
-            # Enclitic composite forms (imperatives: 'levántate') are
-            # already correct single tokens — show as stored.
-            if clitic and composite_form and composite_form.endswith(clitic) \
-                    and len(composite_form) > len(clitic):
+            specs = blueprint_part_specs_by_row(db, rule_id)
+            blueprint_has_pronoun_part = any(
+                part.get("role") == "pronoun"
+                for row_parts in specs.values() for part in row_parts
+            )
+            # A blueprint without a separate pronoun component represents a
+            # whole-token form (including any language-specific attachment).
+            if composite_form and not blueprint_has_pronoun_part:
                 return composite_form
             stem_form = _stem_forms_by_key.get((rule_id, row.id))
             if clitic and stem_form:
@@ -288,27 +293,7 @@ def _rule_is_multiword_construction(db: Session, rule_id) -> bool:
     template examples: a slot with >1 parts, a multiword slot value, or a
     multi-element cell value list.
     """
-    import re
-
     from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
-
-    # Supplement: some construction blueprints only example the auxiliary
-    # slot (periphrastic future shows just "voy"), so also match the rule's
-    # own NAME against the known construction patterns. The description is
-    # deliberately not matched: usage rules mention constructions only to
-    # contrast them ("... in contrast with ir a + infinitive"), which
-    # false-flagged "Main uses of the Spanish futuro simple..." and left it
-    # generating nothing. Genuine constructions missed by the name are
-    # still caught by the blueprint-parts detection below.
-    rule = db.get(GrammarRule, rule_id)
-    if rule is not None:
-        haystack = (rule.name or "").lower()
-        if re.search(
-            r"(haber|haya|hubiera|hube).{0,40}participle|participle.{0,40}(haber|haya|hubiera)"
-            r"|ir a \+ infinitive|estar \+ gerund",
-            haystack,
-        ):
-            return True
 
     template_row = (
         db.query(GrammarRuleExerciseTemplate).filter_by(grammar_rule_id=rule_id).one_or_none()
@@ -356,7 +341,10 @@ def _rule_is_multiword_construction(db: Session, rule_id) -> bool:
     return False
 
 
-AUXILIARY_WORDS = {"haber", "ir", "estar"}
+def _language_profile(db: Session, language_id):
+    from services.language_profiles import get_profile
+
+    return get_profile(db, language_id)
 
 
 def multiword_part_templates(db: Session, rule_id) -> list[dict]:
@@ -415,172 +403,66 @@ def multiword_part_templates(db: Session, rule_id) -> list[dict]:
                         "role": part.get("role"),
                         "mode": part.get("mode"),
                         "base_word": part.get("baseWord"),
+                        "value": part.get("value"),
+                        "source_rule_id": part.get("sourceRuleId") or part.get("ruleId"),
                         "source_kind": slot.get("kind"),
                     })
             elif isinstance(slot.get("value"), str) and " " in slot["value"].strip():
                 for token in slot["value"].split():
                     parts.append({"role": None, "mode": None, "base_word": None,
-                                  "source_kind": slot.get("kind")})
+                                  "source_rule_id": None, "source_kind": slot.get("kind")})
         if len(parts) >= 2 and priority[kind] < best_priority:
             best = parts
             best_priority = priority[kind]
-    if best:
-        return best
-    # Periphrastic future examples only show the auxiliary slot ("voy"):
-    # the construction is synthetic — [ir form] + literal "a" + infinitive.
-    rule_row = db.get(GrammarRule, rule_id)
-    if rule_row is not None and "ir a + infinitive" in (rule_row.name or "").lower():
-        return [
-            {"role": "verb", "mode": "transformation", "base_word": "ir"},
-            {"role": "literal", "mode": None, "base_word": None, "value": "a"},
-            {"role": "infinitive", "mode": "transformation", "base_word": None},
-        ]
-    return []
+    return best or []
 
 
 # Segment aliases collapsing label variants of the same person group to one
 # representative segment: 'nosotros/nosotras' ~ 'nosotros', standalone
 # 'Usted' ~ 'Él/Ella/Usted' ~ 'él', 'Ustedes' ~ 'ellos/ellas/ustedes'.
 # Structural label normalization only — no form/morphology knowledge.
-_PERSON_SEGMENT_ALIASES = {
-    "él": "él",
-    "ella": "él",
-    "usted": "él",
-    "ellos": "ellos",
-    "ellas": "ellos",
-    "ustedes": "ellos",
-    "nosotros": "nosotros",
-    "nosotras": "nosotros",
-    "vosotros": "vosotros",
-    "vosotras": "vosotros",
-    "he": "he",
-    "she": "he",
-    "it": "he",
-}
-
-
-def person_key(label: str) -> str:
-    """Canonical person key across rule label variants, segment-aware:
-    'Él/Ella/Usted' ~ 'Él/Ella' ~ 'Usted' -> 'él'; 'nosotros/nosotras' ~
-    'nosotros'; 'ellos/ellas/ustedes' ~ 'Ellos'; negated 'Yo, no' -> 'Yo'.
-    Segments are canonicalized via _PERSON_SEGMENT_ALIASES and de-duplicated,
-    so a combined label collapses to the same key as any of its variants."""
+def person_key(label: str, profile=None) -> str:
+    """Normalize label segments using aliases configured for its language."""
     key = (label or "").strip().casefold()
-    key = key.replace(", no", "").strip()
+    # Row labels sometimes append a comma-delimited qualifier (e.g. a
+    # negative-form annotation); only the grammatical label is a person key.
+    key = key.split(",", 1)[0].strip()
     canonical: list[str] = []
     for segment in key.split("/"):
         segment = segment.strip()
         if not segment:
             continue
-        segment = _PERSON_SEGMENT_ALIASES.get(segment, segment)
+        segment = (profile.person_aliases if profile else {}).get(segment, segment)
         if segment not in canonical:
             canonical.append(segment)
     return "/".join(canonical)
 
 
-def _find_aux_rule(db: Session, aux_text: str, compound_rule):
-    """Rule that owns the auxiliary word's forms for this compound rule.
+def _find_aux_rule(db: Session, aux_text: str, compound_rule, source_rule_id=None):
+    """Resolve an auxiliary rule only from explicit blueprint metadata.
 
-    The needed tense comes from the compound rule's name (pretérito
-    perfecto -> present of haber; pluscuamperfecto -> imperfect; haya +
-    participle -> present subjunctive; hubiera -> imperfect subjunctive;
-    futuro perfecto -> future; compound conditional -> conditional).
-    Candidates must have paradigm rows covering the compound rule's row
-    labels; scored by tense match, then dedicated-auxiliary rules, then
-    name overlap. The compound rule itself is excluded.
+    Rule names and coincidental label overlap cannot reliably identify a
+    tense. Missing metadata deliberately leaves the compound form partial
+    for review rather than selecting a potentially wrong tense.
     """
-    import re
-
-    compound_name = (compound_rule.name or "").lower()
-    if "pluscuamperfecto" in compound_name:
-        tense_keywords = ["imperfecto"]
-    elif "futuro perfecto" in compound_name:
-        tense_keywords = ["futuro"]
-    elif "hubiera" in compound_name:
-        tense_keywords = ["imperfect subjunctive", "subjunctive"]
-    elif "subjuntivo" in compound_name or "subjunctive" in compound_name:
-        tense_keywords = ["subjunctive"]
-    elif "compound conditional" in compound_name or "condicional compuesto" in compound_name:
-        tense_keywords = ["conditional"]
-    elif "hube" in compound_name:
-        tense_keywords = ["pretérito indefinido", "indefinido"]
-    elif "ir a + infinitive" in compound_name:
-        tense_keywords = ["present"]
-    else:
-        tense_keywords = ["present"]
-
-    compound_rows = (
-        db.query(GrammarRuleRow).filter_by(grammar_rule_id=compound_rule.id).all()
-    )
-    compound_labels = {person_key(r.label) for r in compound_rows}
-    best = None
-    best_score = 0
-    for rule in db.query(GrammarRule).all():
-        if rule.id == compound_rule.id:
-            continue
-        if _rule_is_multiword_construction(db, rule.id):
-            continue  # auxiliaries live under simple paradigm rules, never compounds
-        rows = db.query(GrammarRuleRow).filter_by(grammar_rule_id=rule.id).all()
-        if not rows:
-            continue
-        labels = {person_key(r.label) for r in rows}
-        # Person-label overlap (not strict superset: label spellings vary
-        # per rule, e.g. Él/Ella vs Él/Ella/Usted, negated variants).
-        if compound_labels and len(compound_labels & labels) < min(3, len(compound_labels)):
-            continue
-        name = rule.name.lower()
-        # Present-indicative auxiliaries must never resolve to subjunctive
-        # paradigm rules (ir -> "vaya" instead of "voy"; estar -> subjunctive).
-        if tense_keywords == ["present"] and "subjunctive" in name and "subjunctive" not in compound_name:
-            continue
-        tense_match = any(k in name for k in tense_keywords)
-        aux_token = bool(re.search(rf"\b{re.escape(aux_text.lower())}\b", name))
-        # A dedicated conjugation rule for a DIFFERENT auxiliary (haber
-        # conjugation rule when we need estar) is never the right owner.
-        # (Generic endings rules mentioning "-ir verbs" are not excluded.)
-        other_aux = [
-            o for o in AUXILIARY_WORDS
-            if o != aux_text.lower()
-            and (f"conjugation of {o}" in name or f"{o} as auxiliary" in name)
-        ]
-        if other_aux and not aux_token:
-            continue
-        overlap = {
-            tok for tok in re.findall(r"[a-záéíóúñ]+", compound_name)
-            if len(tok) > 4 and tok in name
-        }
-        if "pluscuamperfecto" in compound_name and "imperfecto" in name:
-            overlap.add("imperfecto")  # pluscuamperfecto implies imperfecto aux tense
-        if ("subjuntivo" in compound_name or "hubiera" in compound_name) and "subjunctive" in name:
-            overlap.add("subjunctive")  # ES/EN rule-name equivalence
-        # Candidacy: about this auxiliary, or matching the required tense
-        # with real name overlap — generic present-tense rules must not win
-        # for estar/haber by insertion order.
-        if not aux_token and not (tense_match and len(overlap) >= 2):
-            continue
-        score = 0
-        if tense_keywords and tense_keywords[0] in name:
-            score += 12  # exact required-tense phrase (e.g. "imperfect subjunctive")
-        elif tense_match:
-            score += 6
-        if aux_token:
-            score += 7
-            if "auxiliary" in name and tense_keywords == ["present"]:
-                score += 5
-        score += len(overlap)
-        if labels == compound_labels:
-            score += 1
-        if score > best_score:
-            best = rule
-            best_score = score
-    return best if best_score > 0 else None
-
+    if not source_rule_id:
+        return None
+    try:
+        source_id = uuid.UUID(str(source_rule_id))
+    except (ValueError, TypeError):
+        return None
+    rule = db.get(GrammarRule, source_id)
+    if rule is None or rule.language_id != compound_rule.language_id:
+        return None
+    return rule
 
 def find_form_by_row_label(db: Session, base_word_id, row_label: str, preferred_rule_id=None):
     """A word's form at the paradigm row with this label, across its rules.
     Label comparison is person-normalized (Él/Ella/Usted ~ Él/Ella); forms
     under the preferred (tense-matched) rule win over other rules' forms."""
-    wanted = person_key(row_label)
+    base_word = db.get(BaseWord, base_word_id)
+    profile = _language_profile(db, base_word.language_id) if base_word else None
+    wanted = person_key(row_label, profile)
     rows = (
         db.query(WordForm, GrammarRuleRow, WordRuleAssignment)
         .join(WordRuleAssignment, WordForm.word_rule_assignment_id == WordRuleAssignment.id)
@@ -590,7 +472,7 @@ def find_form_by_row_label(db: Session, base_word_id, row_label: str, preferred_
     )
     fallback = None
     for form, row, assignment in rows:
-        if person_key(row.label) != wanted:
+        if person_key(row.label, profile) != wanted:
             continue
         if preferred_rule_id is not None and assignment.grammar_rule_id == preferred_rule_id:
             return form
@@ -635,34 +517,6 @@ def find_own_token_form(db: Session, word: BaseWord, role: str | None):
     return None
 
 
-def is_negative_command_name(rule_name: str | None) -> bool:
-    """Negative command rules assemble as literal 'no' + present-subjunctive
-    form. Their blueprint examples are plain values ('no corras') tokenized
-    into role=None parts, so neither prerequisites nor assembly can resolve
-    them generically — they need this explicit path."""
-    name = (rule_name or "").lower()
-    return "negative" in name and "command" in name
-
-
-def find_present_subjunctive_rule(db: Session) -> GrammarRule | None:
-    """The regular present-subjunctive paradigm rule (negative commands
-    use present-subjunctive forms), preferring the regular-formation rule."""
-    candidates = [
-        r for r in db.query(GrammarRule).all()
-        if "present subjunctive" in r.name.lower()
-        and db.query(GrammarRuleRow).filter_by(grammar_rule_id=r.id).first()
-    ]
-    if not candidates:
-        return None
-    candidates.sort(
-        key=lambda r: (
-            0 if "regular formation" in r.name.lower() else 1,
-            r.name.lower(),
-        )
-    )
-    return candidates[0]
-
-
 def blueprint_part_specs_by_row(db: Session, rule_id) -> dict[str, list[dict]]:
     """Per-row part specs parsed from the rule's blueprint example cells,
     keyed by normalized row label. Unlike multiword_part_templates (first
@@ -671,6 +525,8 @@ def blueprint_part_specs_by_row(db: Session, rule_id) -> dict[str, list[dict]]:
     base_word/value come straight from the blueprint JSON."""
     from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
 
+    rule = db.get(GrammarRule, rule_id)
+    profile = _language_profile(db, rule.language_id) if rule else None
     template_row = (
         db.query(GrammarRuleExerciseTemplate).filter_by(grammar_rule_id=rule_id).one_or_none()
     )
@@ -738,7 +594,7 @@ def blueprint_part_specs_by_row(db: Session, rule_id) -> dict[str, list[dict]]:
                 if parts and specs is None:
                     specs = parts
             if specs:
-                per_label[person_key(label or "")] = specs
+                per_label[person_key(label or "", profile)] = specs
         if any(len(specs) >= 2 for specs in per_label.values()):
             return per_label
         if per_label and not fallback:
@@ -746,7 +602,7 @@ def blueprint_part_specs_by_row(db: Session, rule_id) -> dict[str, list[dict]]:
     return fallback
 
 
-def _normalize_decomposition(raw) -> dict | None:
+def _normalize_decomposition(raw, profile=None) -> dict | None:
     if not isinstance(raw, dict):
         return None
     stem = str(raw.get("stem_word") or "").strip()
@@ -756,7 +612,7 @@ def _normalize_decomposition(raw) -> dict | None:
     for label, token in (raw.get("clitic_by_label") or {}).items():
         token = str(token or "").strip()
         if token and " " not in token:
-            clitic_by_label[person_key(str(label))] = token
+            clitic_by_label[person_key(str(label), profile)] = token
     return {
         "stem_word": stem,
         "is_composite": bool(raw.get("is_composite")),
@@ -764,7 +620,7 @@ def _normalize_decomposition(raw) -> dict | None:
     }
 
 
-def clitic_for_label(decomp: dict | None, row_label: str | None) -> str | None:
+def clitic_for_label(decomp: dict | None, row_label: str | None, profile=None) -> str | None:
     """Clitic token for a row label from an agent decomposition, tolerant of
     label variants across rules (e.g. agent key 'Ellos' vs row label
     'ellos/ellas/ustedes'): exact normalized key first, then any
@@ -777,8 +633,8 @@ def clitic_for_label(decomp: dict | None, row_label: str | None) -> str | None:
     # ('él'), and raw agent keys may use short variants ('Ellos').
     mapping: dict[str, str] = {}
     for stored_key, token in (decomp.get("clitic_by_label") or {}).items():
-        mapping.setdefault(person_key(str(stored_key)), token)
-    key = person_key(row_label or "")
+        mapping.setdefault(person_key(str(stored_key), profile), token)
+    key = person_key(row_label or "", profile)
     if key in mapping:
         return mapping[key]
     segments = [segment.strip() for segment in key.split("/")]
@@ -812,7 +668,7 @@ def cached_decomposition(db: Session, word: BaseWord) -> dict | None:
         return cache[key]
     task = _latest_word_task(db, word)
     raw = ((task.details or {}).get("lexeme_decomposition") if task else None)
-    normalized = _normalize_decomposition(raw)
+    normalized = _normalize_decomposition(raw, _language_profile(db, word.language_id))
     cache[key] = normalized
     return normalized
 
@@ -836,7 +692,7 @@ def decompose_word(db: Session, word: BaseWord, *, decompose_fn=None, row_labels
         raw = decompose_fn(word.text, list(row_labels or []))
     except Exception:
         return None
-    normalized = _normalize_decomposition(raw)
+    normalized = _normalize_decomposition(raw, _language_profile(db, word.language_id))
     if normalized is None:
         return None
     db.info.setdefault("lexeme_decompositions", {})[str(word.id)] = normalized
@@ -871,14 +727,6 @@ def _ensure_stem_word(db: Session, word: BaseWord, decomp: dict):
     return stem_word
 
 
-def _is_imperative_rule(rule) -> bool:
-    """Affirmative imperative/command forms carry the clitic enclitically
-    ('levántate') as one correct token, so composite words keep those
-    forms stored under themselves instead of stem+clitic parts."""
-    name = (rule.name or "").lower() if rule else ""
-    return "imperative" in name or "command" in name
-
-
 def _stem_word_for(db: Session, word: BaseWord, decomp: dict | None) -> BaseWord | None:
     if not decomp or not decomp.get("is_composite"):
         return None
@@ -898,7 +746,8 @@ def find_stem_form(db: Session, stem_word: BaseWord, compound_rule_name: str, ro
         t for t in re.findall(r"[a-záéíóúñ]+", (compound_rule_name or "").lower())
         if len(t) > 3
     }
-    wanted = person_key(row_label or "")
+    profile = _language_profile(db, stem_word.language_id)
+    wanted = person_key(row_label or "", profile)
     best = None
     best_score = -1
     assignments = db.query(WordRuleAssignment).filter_by(base_word_id=stem_word.id).all()
@@ -916,7 +765,7 @@ def find_stem_form(db: Session, stem_word: BaseWord, compound_rule_name: str, ro
         match = next(
             (f for f, r in forms if (r.label or "").strip().casefold() == (row_label or "").strip().casefold()),
             None,
-        ) or next((f for f, r in forms if person_key(r.label) == wanted), None)
+        ) or next((f for f, r in forms if person_key(r.label, profile) == wanted), None)
         if match is None:
             continue
         rule_tokens = {
@@ -951,6 +800,8 @@ def _assembled_multiword_forms(db: Session, word: BaseWord, ensure_report) -> li
     ]
     if not reports:
         return []
+
+    profile = _language_profile(db, word.language_id)
 
     aux_word_cache: dict[str, BaseWord | None] = {}
     aux_forms_cache: dict[tuple[str, str | None], dict[str, str]] = {}
@@ -991,7 +842,7 @@ def _assembled_multiword_forms(db: Session, word: BaseWord, ensure_report) -> li
                         .filter(WordForm.word_rule_assignment_id == assignment.id)
                         .all()
                     ):
-                        forms_map[person_key(row.label)] = form.form
+                        forms_map[person_key(row.label, profile)] = form.form
         aux_forms_cache[key] = forms_map
         return forms_map
 
@@ -1032,41 +883,6 @@ def _assembled_multiword_forms(db: Session, word: BaseWord, ensure_report) -> li
             .order_by(GrammarRuleRow.table_no, GrammarRuleRow.position)
             .all()
         )
-        # Negative commands assemble as 'no' + present-subjunctive form; the
-        # tokenized role=None blueprint parts resolve to nothing generic.
-        if is_negative_command_name(report.get("rule_name")):
-            cmd = prerequisites.get("command_form") or {}
-            if cmd.get("rule_name"):
-                # Composite words (agent decomposition cached): the verb
-                # part comes from the stem lexeme, clitic token inserted.
-                _decomp = cached_decomposition(db, word)
-                _stem_text = (_decomp or {}).get("stem_word") or word.text
-                fmap = aux_forms(_stem_text, cmd.get("rule_name"))
-                assembled_cmd = []
-                for row in rows:
-                    key = person_key(row.label)
-                    if key not in fmap:
-                        continue
-                    if _decomp and _decomp.get("is_composite"):
-                        clitic = clitic_for_label(_decomp, row.label)
-                        if not clitic:
-                            continue
-                        assembled_cmd.append(
-                            {"label": row.label, "form": f"no {clitic} {fmap[key]}"}
-                        )
-                    else:
-                        assembled_cmd.append(
-                            {"label": row.label, "form": f"no {fmap[key]}"}
-                        )
-                if assembled_cmd:
-                    out.append(
-                        {
-                            "grammar_rule_id": str(rule_id),
-                            "rule_name": report.get("rule_name"),
-                            "forms": assembled_cmd,
-                        }
-                    )
-            continue
         # Per-row blueprint specs: pronoun-selection parts resolve via the
         # agent decomposition (clitic token per row label) + stem forms.
         specs_by_label = blueprint_part_specs_by_row(db, rule_id)
@@ -1081,12 +897,12 @@ def _assembled_multiword_forms(db: Session, word: BaseWord, ensure_report) -> li
                 if _stem_word is not None:
                     assembled_refl = []
                     for row in rows:
-                        row_specs = specs_by_label.get(person_key(row.label)) or []
+                        row_specs = specs_by_label.get(person_key(row.label, profile)) or []
                         tokens: list[str] = []
                         complete = True
                         for part in row_specs:
                             if part.get("role") == "pronoun":
-                                token = clitic_for_label(_decomp, row.label)
+                                token = clitic_for_label(_decomp, row.label, profile)
                                 if not token:
                                     complete = False
                                     break
@@ -1122,10 +938,6 @@ def _assembled_multiword_forms(db: Session, word: BaseWord, ensure_report) -> li
         assembled: list[dict] = []
         for row in rows:
             templates_for_row = templates
-            if (row.label or "").strip().casefold().endswith(", no"):
-                templates_for_row = [
-                    {"role": "literal", "mode": None, "base_word": None, "value": "no"}
-                ] + templates
             parts: list[str] = []
             complete = True
             for template in templates_for_row:
@@ -1133,18 +945,34 @@ def _assembled_multiword_forms(db: Session, word: BaseWord, ensure_report) -> li
                 base_text = (template.get("base_word") or "").lower()
                 if role == "literal":
                     parts.append(template.get("value") or "")
-                elif base_text in AUXILIARY_WORDS and base_text != word.text.lower():
+                elif (
+                    template.get("source_rule_id") or base_text in profile.auxiliary_words
+                ) and base_text != word.text.lower():
                     aux_entry = aux_by_word.get(base_text)
                     if aux_entry is None:
                         complete = False
                         break
                     value = aux_forms(base_text, aux_entry.get("rule_name")).get(
-                        person_key(row.label)
+                        person_key(row.label, profile)
                     )
                     if value is None:
                         complete = False
                         break
                     parts.append(value)
+                elif template.get("source_rule_id") and base_text == word.text.lower():
+                    source_rule_id = template.get("source_rule_id")
+                    try:
+                        source_rule_uuid = uuid.UUID(str(source_rule_id))
+                    except (ValueError, TypeError):
+                        complete = False
+                        break
+                    form = find_form_by_row_label(
+                        db, word.id, row.label, preferred_rule_id=source_rule_uuid
+                    )
+                    if form is None:
+                        complete = False
+                        break
+                    parts.append(form.form)
                 elif role == "infinitive":
                     parts.append(word.text)
                 elif role in ("participle", "gerund"):
@@ -1159,20 +987,6 @@ def _assembled_multiword_forms(db: Session, word: BaseWord, ensure_report) -> li
                     # to an unrelated own-token form (the 'corrido corrido' bug).
                     complete = False
                     break
-            if complete and parts and _stem_word_all is not None:
-                # Composite word whose blueprint specs have no pronoun part
-                # (e.g. progressive with a reflexive stem): insert the
-                # clitic token before the finite part (after a literal).
-                if not any(t.get("role") == "pronoun" for t in templates_for_row):
-                    clitic = clitic_for_label(_decomp_all, row.label)
-                    if clitic:
-                        insert_at = (
-                            1
-                            if templates_for_row
-                            and templates_for_row[0].get("role") == "literal"
-                            else 0
-                        )
-                        parts.insert(insert_at, clitic)
             if complete and parts:
                 assembled.append({"label": row.label, "form": " ".join(parts)})
         if assembled:
@@ -1221,12 +1035,15 @@ def _ensure_multiword_prerequisites(db, word, rule, forms_generator, decompose_f
     from crud.word_tasks import get_or_create_task
     from models.word_categories import WordCategory
 
-    summary: dict = {"auxiliary": [], "own_token": None, "command_form": None, "decomposition": None}
+    summary: dict = {"auxiliary": [], "own_token": None, "decomposition": None}
+    profile = _language_profile(db, word.language_id)
     templates = multiword_part_templates(db, rule.id)
     aux_texts = sorted({
         p["base_word"].lower()
         for p in templates
-        if p.get("base_word") and p["base_word"].lower() in AUXILIARY_WORDS
+        if p.get("base_word") and (
+            p.get("source_rule_id") or p["base_word"].casefold() in profile.auxiliary_words
+        )
         and p["base_word"].lower() != word.text.lower()
     })
     verb_category = db.query(WordCategory).filter_by(slug="verb").one_or_none()
@@ -1250,7 +1067,12 @@ def _ensure_multiword_prerequisites(db, word, rule, forms_generator, decompose_f
                 commit=False,
             )
             db.commit()
-            aux_rule = _find_aux_rule(db, aux_text, rule)
+            source_rule_id = next(
+                (p.get("source_rule_id") for p in templates
+                 if (p.get("base_word") or "").casefold() == aux_text),
+                None,
+            )
+            aux_rule = _find_aux_rule(db, aux_text, rule, source_rule_id)
             if aux_rule is not None:
                 sub = _ensure_one_rule(db, aux_word, str(aux_rule.id), forms_generator, _depth=1)
                 entry = {
@@ -1262,11 +1084,31 @@ def _ensure_multiword_prerequisites(db, word, rule, forms_generator, decompose_f
                 }
         summary["auxiliary"].append(entry)
 
+    own_rule_ids = {
+        str(p["source_rule_id"])
+        for p in templates
+        if p.get("source_rule_id") and (p.get("base_word") or "").casefold() == word.text.casefold()
+    }
+    for own_rule_id in sorted(own_rule_ids):
+        try:
+            own_rule = db.get(GrammarRule, uuid.UUID(own_rule_id))
+        except ValueError:
+            own_rule = None
+        if own_rule is None or own_rule.language_id != word.language_id:
+            continue
+        sub = _ensure_one_rule(
+            db, word, str(own_rule.id), forms_generator, _depth=1,
+            decompose_fn=decompose_fn,
+        )
+        summary.setdefault("explicit_parts", []).append({
+            "rule_id": str(own_rule.id), "rule_name": sub["rule_name"],
+            "status": sub["status"],
+        })
+
     own_roles = {
         p["role"] for p in templates
-        if p.get("role") and not (
-            p.get("base_word") and p["base_word"].lower() in AUXILIARY_WORDS
-        )
+        if p.get("role") and not p.get("source_rule_id")
+        and (p.get("base_word") or "").casefold() not in profile.auxiliary_words
     }
     keyword = None
     if "participle" in own_roles:
@@ -1284,25 +1126,6 @@ def _ensure_multiword_prerequisites(db, word, rule, forms_generator, decompose_f
             )
             summary["own_token"] = {
                 "role": keyword,
-                "rule_name": sub["rule_name"],
-                "status": sub["status"],
-                "forms_created": sub["forms_created"],
-                "forms_existing": sub["forms_existing"],
-            }
-    # Negative commands: 'no' + present-subjunctive form (composite words
-    # add their clitic part: 'no te levantes'). Ensure the subjunctive
-    # paradigm for the stem lexeme when a decomposition is already known.
-    if is_negative_command_name(rule.name):
-        subj_rule = find_present_subjunctive_rule(db)
-        _decomp = cached_decomposition(db, word)
-        _stem_word = _stem_word_for(db, word, _decomp) if _decomp else None
-        if subj_rule is not None:
-            sub = _ensure_one_rule(
-                db, _stem_word or word, str(subj_rule.id), forms_generator,
-                _depth=1, decompose_fn=decompose_fn,
-            )
-            summary["command_form"] = {
-                "role": "present_subjunctive",
                 "rule_name": sub["rule_name"],
                 "status": sub["status"],
                 "forms_created": sub["forms_created"],
@@ -1386,13 +1209,15 @@ def _ensure_one_rule(db, word, rid, forms_generator, _depth=0, decompose_fn=None
             )
         db.commit()
         return report
-    # Composite words (agent decomposition known): never store glued forms
-    # under the composite word. Its paradigm cells are clitic + stem parts,
-    # so ensure the stem lexeme's forms under this rule instead; the
-    # composite assignment stays form-less like multiword assignments.
-    # Affirmative imperatives are the exception (enclitic single tokens).
+    # Composite words with an explicitly decomposed pronoun component use
+    # stem forms; whole-token blueprints keep their forms on the composite.
     _decomp = cached_decomposition(db, word) if _depth == 0 else None
-    if rows and _decomp and _decomp.get("is_composite") and not _is_imperative_rule(rule):
+    _specs = blueprint_part_specs_by_row(db, rule_uuid) if rows else {}
+    _has_pronoun_part = any(
+        part.get("role") == "pronoun"
+        for row_parts in _specs.values() for part in row_parts
+    )
+    if rows and _decomp and _decomp.get("is_composite") and _has_pronoun_part:
         stem_word = _ensure_stem_word(db, word, _decomp)
         sub = _ensure_one_rule(
             db, stem_word, rid, forms_generator,

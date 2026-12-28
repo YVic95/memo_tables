@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from database import SessionLocal, get_db
 from models.language import Language
+from models.language_ingestion_profiles import LanguageIngestionProfile
 from routers.auth import require_admin
 from routers.create_rule_agent import sse_event
 from core.menu import menu_sections
@@ -67,6 +68,8 @@ from crud.word_tasks import list_queue
 from graphs.category_table_config import pipeline_mode_for_slug
 from models.word_categories import WordCategory
 from models.word_tasks import WORD_TASK_OPEN_STATUSES
+from services.language_profiles import validate_profile_payload
+from services.language_profiles import get_profile
 
 router = APIRouter(tags=["word-ingestion"])
 Admin = Annotated[dict, Depends(require_admin)]
@@ -92,6 +95,68 @@ async def word_ingestion_page(request: Request, user: Admin):
         fragment_template="menu-sections/_word_ingestion_content.html",
         context={"user": user, "menu_sections": menu_sections},
     )
+
+
+@router.get("/api/admin/word-ingestion/languages")
+async def list_profile_languages(user: Admin, db: DB):
+    return {
+        "languages": [
+            {"id": str(language.id), "code": language.code, "name": language.name}
+            for language in db.query(Language).order_by(Language.name).all()
+        ]
+    }
+
+
+@router.get("/api/admin/word-ingestion/language-profiles/{language_id}")
+async def get_language_profile(language_id: uuid.UUID, user: Admin, db: DB):
+    if db.get(Language, language_id) is None:
+        raise HTTPException(status_code=404, detail="Language not found")
+    row = db.query(LanguageIngestionProfile).filter_by(language_id=language_id).one_or_none()
+    if row is None:
+        return {"language_id": str(language_id), "profile": None, "normalized": {
+            "seed_inventories": {}, "auxiliary_words": [], "person_aliases": {},
+            "reflexive_pronoun_by_person": {},
+            "reflexive_lemma_suffixes": [],
+            "pattern_guidance": {}, "word_subtypes": {}, "light_categories": [],
+            "lemma_form_note": None,
+        }}
+    return {"language_id": str(language_id), "profile": {
+        "seed_inventories": row.seed_inventories,
+        "auxiliary_words": row.auxiliary_words,
+        "person_aliases": row.person_aliases,
+        "reflexive_pronoun_by_person": row.reflexive_pronoun_by_person,
+        "reflexive_lemma_suffixes": row.reflexive_lemma_suffixes,
+        "pattern_guidance": row.pattern_guidance,
+        "word_subtypes": row.word_subtypes,
+        "light_categories": row.light_categories,
+        "lemma_form_note": row.lemma_form_note,
+    }, "normalized": None}
+
+
+@router.put("/api/admin/word-ingestion/language-profiles/{language_id}")
+async def save_language_profile(language_id: uuid.UUID, payload: dict, user: Admin, db: DB):
+    if db.get(Language, language_id) is None:
+        raise HTTPException(status_code=404, detail="Language not found")
+    try:
+        normalized = validate_profile_payload(payload)
+        known_slugs = {slug for (slug,) in db.query(WordCategory.slug).all()}
+        requested = set(normalized["light_categories"]) | set(normalized["seed_inventories"])
+        requested |= set(normalized["pattern_guidance"]) | set(normalized["word_subtypes"])
+        unknown = requested - known_slugs
+        if unknown:
+            raise ValueError(f"Unknown word-category slugs: {', '.join(sorted(unknown))}")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    row = db.query(LanguageIngestionProfile).filter_by(language_id=language_id).one_or_none()
+    if row is None:
+        row = LanguageIngestionProfile(language_id=language_id, **normalized)
+        db.add(row)
+    else:
+        for key, value in normalized.items():
+            setattr(row, key, value)
+    db.commit()
+    db.info.get("language_ingestion_profiles", {}).pop(str(language_id), None)
+    return {"ok": True, "language_id": str(language_id)}
 
 
 @router.post("/api/admin/word-ingestion/run")

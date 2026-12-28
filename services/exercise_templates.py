@@ -24,6 +24,7 @@ from models.word_categories import WordCategory
 from models.word_forms import WordForm
 from models.word_rule_assignments import WordRuleAssignment
 from services.lesson_rule_mapping import _read_markdown
+from services.language_profiles import get_profile
 
 
 MAX_STEP_EXCERPT_CHARS = 12_000
@@ -59,11 +60,25 @@ def get_rule_context(db: Session, rule_id: UUID) -> dict:
     target = db.get(Language, rule.language_id)
     native = db.get(Language, canonical.native_language_id) if canonical else None
     category = db.get(WordCategory, rule.word_category_id)
+    language_profile = get_profile(db, rule.language_id)
 
     rows = (
         db.query(GrammarRuleRow)
         .filter(GrammarRuleRow.grammar_rule_id == rule.id)
         .order_by(GrammarRuleRow.table_no, GrammarRuleRow.position)
+        .all()
+    )
+    component_rules = (
+        db.query(GrammarRule, WordCategory)
+        .join(WordCategory, WordCategory.id == GrammarRule.word_category_id)
+        .join(GrammarRuleRow, GrammarRuleRow.grammar_rule_id == GrammarRule.id)
+        .filter(
+            GrammarRule.language_id == rule.language_id,
+            WordCategory.slug == "verb",
+        )
+        .distinct()
+        .order_by(GrammarRule.name)
+        .limit(100)
         .all()
     )
     assignments = (
@@ -134,6 +149,25 @@ def get_rule_context(db: Session, rule_id: UUID) -> dict:
                 "target_language": target.name if target else None,
                 "target_language_code": target.code if target else None,
             },
+            "word_subtypes": {
+                slug: sorted(tags)
+                for slug, tags in language_profile.word_subtypes.items()
+            },
+            "language_profile": {
+                "pattern_guidance": language_profile.pattern_guidance,
+                "word_subtypes": {
+                    slug: sorted(tags)
+                    for slug, tags in language_profile.word_subtypes.items()
+                },
+                "reflexive_pronoun_by_person": language_profile.reflexive_pronoun_by_person,
+                "reflexive_lemma_suffixes": language_profile.reflexive_lemma_suffixes,
+                "lemma_form_note": language_profile.lemma_form_note,
+            },
+            "available_component_rules": [
+                {"id": str(component.id), "name": component.name,
+                 "description": component.description}
+                for component, _component_category in component_rules
+            ],
             "table_rows": [
                 {"label": row.label, "description": row.description,
                  "table_no": row.table_no, "position": row.position}
@@ -143,6 +177,46 @@ def get_rule_context(db: Session, rule_id: UUID) -> dict:
             "linked_lesson_steps": linked_lesson_context,
         },
     }
+
+
+def validate_blueprint_component_rules(db: Session, rule_id: UUID, blueprint) -> None:
+    """Check explicit sourceRuleId references on decomposed example parts."""
+    rule = db.get(GrammarRule, rule_id)
+    if rule is None:
+        raise ValueError("Grammar rule not found")
+    example = getattr(blueprint, "example", None)
+    found: set[UUID] = set()
+
+    def visit(value):
+        if isinstance(value, dict):
+            parts = value.get("parts")
+            if isinstance(parts, list):
+                for part in parts:
+                    if not isinstance(part, dict):
+                        continue
+                    raw = part.get("sourceRuleId") or part.get("ruleId")
+                    if raw:
+                        try:
+                            found.add(UUID(str(raw)))
+                        except ValueError:
+                            raise ValueError(f"Invalid sourceRuleId on blueprint part: {raw!r}") from None
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(example)
+    if not found:
+        return
+    referenced = {
+        referenced_rule.id: referenced_rule
+        for referenced_rule in db.query(GrammarRule).filter(GrammarRule.id.in_(found)).all()
+    }
+    for source_id in found:
+        source_rule = referenced.get(source_id)
+        if source_rule is None or source_rule.language_id != rule.language_id or source_id == rule.id:
+            raise ValueError(f"sourceRuleId {source_id} must reference a different rule in the same target language")
 
 
 def list_word_types(db: Session) -> list[dict]:
@@ -231,9 +305,6 @@ def accepted_template_context(db: Session, rule_id: UUID) -> list[dict]:
             if isinstance(asset, dict)
         ]
     return accepted
-
-
-_DERIVE_REFLEXIVE_PRONOUNS = {"me", "te", "se", "nos", "os"}
 
 
 def _seeded_key(seed: str, value: str) -> str:
@@ -392,22 +463,24 @@ def _grid_tokens(grid: list[list[dict]]) -> list[list[list[str]]] | None:
     return tokens_grid
 
 
-def _roles_for(tokens: list[str]) -> list[str]:
-    if len(tokens) >= 2 and tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS:
+def _roles_for(tokens: list[str], reflexive_pronouns: set[str]) -> list[str]:
+    if len(tokens) >= 2 and tokens[0].casefold() in reflexive_pronouns:
         return ["pronoun"] + ["verb"] * (len(tokens) - 1)
     return ["form"] * len(tokens)
 
 
-def _transformation_base(base_word: str, reflexive: bool) -> str:
+def _transformation_base(base_word: str, reflexive: bool, lemma_suffixes: tuple[str, ...] = ()) -> str:
     word = str(base_word).strip()
-    if reflexive and word.casefold().endswith("se"):
-        return word[:-2]
+    if reflexive:
+        for suffix in sorted(lemma_suffixes, key=len, reverse=True):
+            if word.casefold().endswith(suffix):
+                return word[:-len(suffix)]
     return word
 
 
-def _build_parts(tokens, modes, *, grid_tokens, r, c, seed_kind, base_index, base_word=None, source_parts=None):
+def _build_parts(tokens, modes, *, grid_tokens, r, c, seed_kind, base_index, reflexive_pronouns, base_word=None, source_parts=None):
     parts = []
-    roles = _roles_for(tokens)
+    roles = _roles_for(tokens, reflexive_pronouns)
     for index, token in enumerate(tokens):
         mode = modes[index]
         # Preserve the source template's per-part role/baseWord when the
@@ -434,7 +507,7 @@ def _build_parts(tokens, modes, *, grid_tokens, r, c, seed_kind, base_index, bas
                 if other_r != r and len(grid_tokens[other_r][c]) > index
             ]
             if part["role"] == "pronoun":
-                candidates += sorted(_DERIVE_REFLEXIVE_PRONOUNS)
+                candidates += sorted(reflexive_pronouns)
             options = _part_options(token, candidates, f"{seed_kind}|{r}|{c}|{index}")
             if len(options) < 2:
                 return None
@@ -492,10 +565,11 @@ def _nested_table(source: dict, kinds: list[str], cells_2d: list[list[dict]], se
     return {"table": table}
 
 
-def derive_grid_example(source_example: dict, kind: str, source_kind: str | None = None) -> dict | None:
+def derive_grid_example(source_example: dict, kind: str, source_kind: str | None = None, *, reflexive_pronouns: set[str] | None = None, reflexive_lemma_suffixes: tuple[str, ...] = ()) -> dict | None:
     """Build a nested variantSelection/wordTransformation example from a completed source grid."""
     if kind not in {"variantSelection", "wordTransformation"}:
         return None
+    reflexive_pronouns = reflexive_pronouns or set()
     source = _source_slot_grid(source_example, source_kind)
     if source is None:
         return None
@@ -503,7 +577,7 @@ def derive_grid_example(source_example: dict, kind: str, source_kind: str | None
     if tokens_grid is None:
         return None
     if kind == "wordTransformation" and any(
-        len(tokens) > 1 and tokens[0].casefold() not in _DERIVE_REFLEXIVE_PRONOUNS
+        len(tokens) > 1 and tokens[0].casefold() not in reflexive_pronouns
         for row in tokens_grid for tokens in row
     ):
         return None
@@ -516,7 +590,7 @@ def derive_grid_example(source_example: dict, kind: str, source_kind: str | None
         len(token_counts) == 1
         and next(iter(token_counts)) >= 2
         and all(
-            tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS
+            tokens[0].casefold() in reflexive_pronouns
             for row in tokens_grid for tokens in row
         )
     )
@@ -535,10 +609,10 @@ def derive_grid_example(source_example: dict, kind: str, source_kind: str | None
             for c, item in enumerate(row):
                 tokens = tokens_grid[r][c]
                 base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
-                stem = _transformation_base(base_word_value, True)
+                stem = _transformation_base(base_word_value, True, reflexive_lemma_suffixes)
                 modes = ["selection"] * part_count if kind == "variantSelection" else ["selection"] + ["transformation"] * (part_count - 1)
                 all_parts = _build_parts(tokens, modes, grid_tokens=tokens_grid, r=r, c=c,
-                                         seed_kind=kind, base_index=item["baseWordIndex"], base_word=stem,
+                                         seed_kind=kind, base_index=item["baseWordIndex"], reflexive_pronouns=reflexive_pronouns, base_word=stem,
                                          source_parts=item.get("parts"))
                 if all_parts is None:
                     return None
@@ -564,7 +638,7 @@ def derive_grid_example(source_example: dict, kind: str, source_kind: str | None
                 modes = ["transformation"] * len(tokens)
             base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
             parts = _build_parts(tokens, modes, grid_tokens=tokens_grid, r=r, c=c,
-                                 seed_kind=kind, base_index=item["baseWordIndex"],
+                                 seed_kind=kind, base_index=item["baseWordIndex"], reflexive_pronouns=reflexive_pronouns,
                                  base_word=_transformation_base(base_word_value, False))
             if parts is None:
                 return None
@@ -620,15 +694,16 @@ def _both_blanks_sentence(sentence, tokens, id_prefix):
     return segments
 
 
-def derive_combined_sentence_example(source_example: dict, source_kind: str | None = None) -> dict | None:
+def derive_combined_sentence_example(source_example: dict, source_kind: str | None = None, *, reflexive_pronouns: set[str] | None = None, reflexive_lemma_suffixes: tuple[str, ...] = ()) -> dict | None:
     """Combine a saved sentence grid into sentenceTransformation + variantSelection slots per cell."""
+    reflexive_pronouns = reflexive_pronouns or set()
     source = _source_slot_grid(source_example, source_kind or "sentenceTransformation")
     if source is None:
         return None
     tokens_grid = _grid_tokens(source["grid"])
     if tokens_grid is None:
         return None
-    if any(len(tokens) > 1 and tokens[0].casefold() not in _DERIVE_REFLEXIVE_PRONOUNS
+    if any(len(tokens) > 1 and tokens[0].casefold() not in reflexive_pronouns
            for row in tokens_grid for tokens in row):
         return None
     _token_counts = {len(tokens) for row in tokens_grid for tokens in row}
@@ -647,15 +722,15 @@ def derive_combined_sentence_example(source_example: dict, source_kind: str | No
                     return None
                 tokens = tokens_grid[r][c]
                 base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
-                stem = _transformation_base(base_word_value, True)
+                stem = _transformation_base(base_word_value, True, reflexive_lemma_suffixes)
                 transform_modes = ["selection"] + ["transformation"] * (part_count - 1)
                 all_parts = _build_parts(tokens, transform_modes, grid_tokens=tokens_grid, r=r, c=c,
-                                         seed_kind="sentenceTransformation", base_index=item["baseWordIndex"],
+                                         seed_kind="sentenceTransformation", base_index=item["baseWordIndex"], reflexive_pronouns=reflexive_pronouns,
                                          base_word=stem, source_parts=item.get("parts"))
                 if all_parts is None:
                     return None
                 select_parts = _build_parts(tokens, ["selection"] * part_count, grid_tokens=tokens_grid, r=r, c=c,
-                                            seed_kind="variantSelection", base_index=item["baseWordIndex"],
+                                            seed_kind="variantSelection", base_index=item["baseWordIndex"], reflexive_pronouns=reflexive_pronouns,
                                             base_word=stem, source_parts=item.get("parts"))
                 if select_parts is None:
                     return None
@@ -697,15 +772,15 @@ def derive_combined_sentence_example(source_example: dict, source_kind: str | No
             if item["sentence"] is None:
                 return None
             tokens = tokens_grid[r][c]
-            reflexive = len(tokens) >= 2 and tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS
+            reflexive = len(tokens) >= 2 and tokens[0].casefold() in reflexive_pronouns
             transform_modes = ["selection" if reflexive and i == 0 else "transformation" for i in range(len(tokens))]
             base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
             transform_parts = _build_parts(tokens, transform_modes, grid_tokens=tokens_grid, r=r, c=c,
-                                           seed_kind="sentenceTransformation", base_index=item["baseWordIndex"],
-                                           base_word=_transformation_base(base_word_value, reflexive),
+                                           seed_kind="sentenceTransformation", base_index=item["baseWordIndex"], reflexive_pronouns=reflexive_pronouns,
+                                            base_word=_transformation_base(base_word_value, reflexive, reflexive_lemma_suffixes),
                                            source_parts=item.get("parts"))
             select_parts = _build_parts(tokens, ["selection"] * len(tokens), grid_tokens=tokens_grid, r=r, c=c,
-                                        seed_kind="variantSelection", base_index=item["baseWordIndex"],
+                                        seed_kind="variantSelection", base_index=item["baseWordIndex"], reflexive_pronouns=reflexive_pronouns,
                                         source_parts=item.get("parts"))
             if transform_parts is None or select_parts is None:
                 return None
@@ -818,8 +893,9 @@ def _is_nested_cells(cells: object) -> bool:
     return isinstance(cells, list) and bool(cells) and all(isinstance(row, list) for row in cells)
 
 
-def nest_grid_example(source_example: dict, source_kind: str | None = None) -> dict | None:
+def nest_grid_example(source_example: dict, source_kind: str | None = None, *, reflexive_pronouns: set[str] | None = None, reflexive_lemma_suffixes: tuple[str, ...] = ()) -> dict | None:
     """Convert a completed source grid (flat or nested) to the nested table shape."""
+    reflexive_pronouns = reflexive_pronouns or set()
     source = _source_slot_grid(source_example, source_kind)
     if source is None:
         return None
@@ -831,10 +907,10 @@ def nest_grid_example(source_example: dict, source_kind: str | None = None) -> d
         cell_row = []
         for c, item in enumerate(row):
             tokens = tokens_grid[r][c]
-            roles = _roles_for(tokens)
-            reflexive = len(tokens) >= 2 and tokens[0].casefold() in _DERIVE_REFLEXIVE_PRONOUNS
+            roles = _roles_for(tokens, reflexive_pronouns)
+            reflexive = len(tokens) >= 2 and tokens[0].casefold() in reflexive_pronouns
             base_word_value = source["baseWords"][item["baseWordIndex"]] if item["baseWordIndex"] < len(source["baseWords"]) else ""
-            stem = _transformation_base(base_word_value, reflexive)
+            stem = _transformation_base(base_word_value, reflexive, reflexive_lemma_suffixes)
             source_parts = item.get("parts") if isinstance(item.get("parts"), list) else []
             nest_parts = []
             for i, token in enumerate(tokens):
@@ -842,7 +918,7 @@ def nest_grid_example(source_example: dict, source_kind: str | None = None) -> d
                 if reflexive and i == 0:
                     nest_parts.append({
                         "index": i, "role": "pronoun", "value": token, "mode": "selection",
-                        "options": _part_options(token, sorted(_DERIVE_REFLEXIVE_PRONOUNS), f"table|{r}|{c}|{i}"),
+                        "options": _part_options(token, sorted(reflexive_pronouns), f"table|{r}|{c}|{i}"),
                     })
                 else:
                     nest_parts.append({
@@ -872,13 +948,20 @@ def derive_from_saved_grid(db: Session, rule_id: UUID, kind: str, request: str =
     grid reuses the same sentences and answers, so it must not be used when
     the candidate promises a full-form (both-words) choice.
     """
+    from models.grammar_rules import GrammarRule
+    from services.language_profiles import get_profile
+
+    rule = db.get(GrammarRule, rule_id)
+    profile = get_profile(db, rule.language_id) if rule else None
+    reflexive_pronouns = set(profile.reflexive_pronouns) if profile else set()
+    reflexive_lemma_suffixes = profile.reflexive_lemma_suffixes if profile else ()
     accepted = accepted_template_context(db, rule_id)
     by_kind = {item.get("kind"): item for item in accepted if isinstance(item, dict)}
     if kind == "sentenceTransformation":
         source = by_kind.get("sentenceTransformation")
         if not source:
             return None
-        example = derive_combined_sentence_example(source.get("example") or {}, "sentenceTransformation")
+        example = derive_combined_sentence_example(source.get("example") or {}, "sentenceTransformation", reflexive_pronouns=reflexive_pronouns, reflexive_lemma_suffixes=reflexive_lemma_suffixes)
         return {"example": example, "source_kind": "sentenceTransformation"} if example is not None else None
     if kind == "variantSelection":
         preference = ["table", "wordTransformation", "sentenceTransformation"]
@@ -897,7 +980,7 @@ def derive_from_saved_grid(db: Session, rule_id: UUID, kind: str, request: str =
         source = by_kind.get(source_kind)
         if not source:
             continue
-        example = derive_grid_example(source.get("example") or {}, kind, source_kind)
+        example = derive_grid_example(source.get("example") or {}, kind, source_kind, reflexive_pronouns=reflexive_pronouns, reflexive_lemma_suffixes=reflexive_lemma_suffixes)
         if example is not None:
             return {"example": example, "source_kind": source_kind}
     return None

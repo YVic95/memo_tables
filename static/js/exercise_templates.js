@@ -78,17 +78,16 @@
             return options;
         };
         const wordTypeName = (slug) => wordTypeOptions().find((item) => item.slug === slug)?.name || slug;
-        const wordSubtypeGroups = {
-            verb: [["regular", "Regular"], ["stem_e_ie", "e→ie stem-changing"], ["stem_o_ue", "o→ue stem-changing"], ["stem_e_i", "e→i stem-changing"], ["irregular_yo", "Irregular yo"], ["double_irregular", "Double irregularity"], ["irregular_future", "Irregular future stem"], ["irregular_preterite", "Irregular preterite stem"], ["irregular_participle", "Irregular participle"], ["suppletive", "Suppletive (ser/ir)"], ["defective", "Defective"]],
-            noun: [["regular", "Regular"], ["gender_exception", "Gender exception"], ["meaning_by_gender", "Meaning by gender"], ["plural_es", "Plural in -es"], ["plural_invariable", "Invariable plural"], ["uncountable", "Uncountable"], ["compound", "Compound"]],
-            adjective: [["regular", "Regular"], ["invariable_gender", "Invariable gender"], ["apocopated", "Apocopated (short form)"], ["irregular_comparative", "Irregular comparative"]],
-            adverb: [["mente_derived", "-mente derived"], ["irregular_suppletive", "Irregular (bien/mal)"], ["time", "Time"], ["place", "Place"], ["frequency", "Frequency"], ["manner", "Manner"], ["degree", "Degree/quantity"]],
-        };
-        const wordSubtypeLabel = (slug) => Object.values(wordSubtypeGroups).flat().find(([value]) => value === slug)?.[1] || slug;
-        const allowedSubtypesForTypes = (types) => {
-            const list = (types && types.length ? types : Object.keys(wordSubtypeGroups))
-                .flatMap((type) => wordSubtypeGroups[type] || []);
-            return [...new Map(list.map(([slug, name]) => [slug, name])).entries()].map(([slug, name]) => ({ slug, name }));
+        const wordSubtypeLabel = (slug) => slug;
+        const allowedSubtypesForTypes = (types, existing = []) => {
+            const configured = selectedRule?.word_subtypes || {};
+            const categories = types && types.length ? types : Object.keys(configured);
+            const slugs = categories.flatMap((type) => configured[type] || []);
+            const hasVocabulary = categories.some((type) => Object.prototype.hasOwnProperty.call(configured, type));
+            if (!hasVocabulary) {
+                for (const slug of existing || []) if (!slugs.includes(slug)) slugs.push(slug);
+            }
+            return [...new Set(slugs)].sort().map((slug) => ({ slug, name: slug }));
         };
         const renderWordTypePicker = (kind, selected = []) => {
             const selectedSet = new Set(selected || []);
@@ -100,11 +99,11 @@
         const renderWordSubtypePicker = (kind, selected = [], selectedTypes = []) => {
             const selectedSet = new Set(selected || []);
             const summary = selectedSet.size ? [...selectedSet].map(wordSubtypeLabel).join(", ") : "Any (generic)";
-            const options = allowedSubtypesForTypes(selectedTypes);
+            const options = allowedSubtypesForTypes(selectedTypes, selected);
             const optionsHtml = options.length
                 ? options.map(({ slug, name }) => `<label><input type="checkbox" data-word-subtype-kind="${esc(kind)}" value="${esc(slug)}" ${selectedSet.has(slug) ? "checked" : ""}> ${esc(name)}</label>`).join("")
-                : `<span class="exercise-word-type-options-hint">No subtypes for the selected word types — subtypes apply to noun, verb, adjective and adverb.</span>`;
-            return `<details class="exercise-word-types-picker" data-word-subtype-picker="${esc(kind)}"${openWordSubtypePickers.has(kind) ? " open" : ""} title="Word subtypes narrow this template to words with a specific pattern (e.g. o→ue stem-changing verbs). Empty means any word of the selected types."><summary><span class="exercise-word-types-label">Subtypes:</span> <strong>${esc(summary)}</strong></summary><div class="exercise-word-type-options">${optionsHtml}</div></details>`;
+                : `<span class="exercise-word-type-options-hint">No subtype vocabulary is configured for these word types. Configure it in Language ingestion profiles.</span>`;
+            return `<details class="exercise-word-types-picker" data-word-subtype-picker="${esc(kind)}"${openWordSubtypePickers.has(kind) ? " open" : ""} title="Language-profile subtype tags narrow this template to matching words. Empty means any word of the selected types."><summary><span class="exercise-word-types-label">Subtypes:</span> <strong>${esc(summary)}</strong></summary><div class="exercise-word-type-options">${optionsHtml}</div></details>`;
         };
 
         const ruleMatchesFilters = (rule, ignoreSearch = false) => {
@@ -466,7 +465,7 @@
         };
 
         const pruneSubtypesForTypes = (subtypes, types) => {
-            const allowed = new Set(allowedSubtypesForTypes(types).map((option) => option.slug));
+            const allowed = new Set(allowedSubtypesForTypes(types, subtypes).map((option) => option.slug));
             return (subtypes || []).filter((slug) => allowed.has(slug));
         };
 

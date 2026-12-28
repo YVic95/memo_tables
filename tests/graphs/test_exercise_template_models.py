@@ -343,7 +343,7 @@ def test_word_transformations_are_single_word_to_single_word():
 
     two_word_example = json.loads(json.dumps(example))
     two_word_example["table"]["cells"][0]["value"] = "yo hablo"
-    with pytest.raises(ValueError, match="reflexive"):
+    with pytest.raises(ValueError, match="decomposed"):
         GeneratedBlueprintProposal.model_validate(
             _generated(kind="wordTransformation", example=two_word_example)
         ).blueprint.to_blueprint()
@@ -504,7 +504,7 @@ def test_generated_correct_answers_must_vary_in_position():
 
 def test_generated_sentence_gap_must_not_copy_the_answer_into_the_cue():
     example = _sentence_gap_example(["(Él)", "Es", "el", "libro", "de"])
-    with pytest.raises(ValueError, match="copied verbatim"):
+    with pytest.raises(ValueError, match="complete word segment"):
         GeneratedBlueprintProposal.model_validate(
             _generated(kind="sentenceGapChoice", example=example)
         ).blueprint.to_blueprint()
@@ -516,19 +516,18 @@ def test_generated_sentence_gap_must_not_copy_the_answer_into_the_cue():
     assert blueprint.example["items"][0]["response"]["correctOptionId"] == "a"
 
 
-def test_generated_table_cell_values_must_be_target_language():
+def test_generated_table_cell_language_is_not_guessed_without_language_context():
     example = {"table": {
         "rows": [{"id": "r1", "label": "Row", "translation": "row"}],
         "columns": [{"id": "c1", "label": "Form", "translation": "form"}],
         "cells": [{"rowId": "r1", "columnId": "c1", "value": "to speak"}],
     }}
-    with pytest.raises(ValueError, match="target language"):
-        GeneratedBlueprintProposal.model_validate(
-            _generated(kind="table", example=example)
-        ).blueprint.to_blueprint()
+    GeneratedBlueprintProposal.model_validate(
+        _generated(kind="table", example=example)
+    ).blueprint.to_blueprint()
 
 
-def test_generated_conjugated_grid_must_put_persons_as_rows():
+def test_generated_grid_axis_labels_are_not_interpreted_as_spanish_persons():
     example = {"table": {
         "baseWords": ["hablar", "comer"],
         "rows": [
@@ -546,10 +545,9 @@ def test_generated_conjugated_grid_must_put_persons_as_rows():
             {"rowId": "r2", "columnId": "c2", "value": "comes", "baseWordIndex": 1},
         ],
     }}
-    with pytest.raises(ValueError, match="persons as rows"):
-        GeneratedBlueprintProposal.model_validate(
-            _generated(kind="wordTransformation", example=example)
-        ).blueprint.to_blueprint()
+    GeneratedBlueprintProposal.model_validate(
+        _generated(kind="wordTransformation", example=example)
+    ).blueprint.to_blueprint()
 
 
 def test_generated_table_rejects_stem_chunk_filler_columns():
@@ -629,33 +627,44 @@ def _reflexive_word_example(values_by_row):
         "rows": rows,
         "columns": [{"id": "c1", "label": "lavarse", "translation": "to wash oneself"}],
         "cells": [
-            {"rowId": row["id"], "columnId": "c1", "value": value, "baseWordIndex": 0}
+            {
+                "rowId": row["id"], "columnId": "c1", "value": value,
+                "baseWordIndex": 0,
+                "parts": [
+                    {"index": 0, "role": "pronoun", "value": value.split()[0],
+                     "mode": "selection", "options": ["me", "te", "nos", "os"]},
+                    {"index": 1, "role": "verb", "value": value.split()[1],
+                     "mode": "transformation", "baseWord": "lavar"},
+                ],
+            }
             for row, value in zip(rows, values_by_row)
         ],
     }}
 
 
-def test_generated_reflexive_two_word_transformation_passes():
-    blueprint = GeneratedBlueprintProposal.model_validate(
-        _generated(kind="wordTransformation", example=_reflexive_word_example(["me lavo", "nos lavamos"]))
-    ).blueprint.to_blueprint()
-    assert [cell["value"] for row in blueprint.example["table"]["cells"] for cell in row] == [["me lavo"], ["nos lavamos"]]
-
-
-def test_generated_reflexive_pronoun_must_match_row_person():
-    with pytest.raises(ValueError, match="does not match the person"):
-        GeneratedBlueprintProposal.model_validate(
-            _generated(kind="wordTransformation", example=_reflexive_word_example(["nos lavamos", "me lavo"]))
-        ).blueprint.to_blueprint()
-
-
-def test_generated_nonreflexive_two_word_transformation_rejected():
+def test_generated_multiword_transformation_requires_explicit_parts():
     example = _reflexive_word_example(["me lavo", "nos lavamos"])
-    example["table"]["baseWords"] = ["lavar"]
-    with pytest.raises(ValueError, match="reflexive"):
+    for cell in example["table"]["cells"]:
+        cell.pop("parts")
+    with pytest.raises(ValueError, match="decomposed"):
         GeneratedBlueprintProposal.model_validate(
             _generated(kind="wordTransformation", example=example)
         ).blueprint.to_blueprint()
+
+
+def test_person_pronoun_agreement_is_not_a_pydantic_language_rule():
+    # Pydantic has no language/profile context; this remains a service-level concern.
+    GeneratedBlueprintProposal.model_validate(
+        _generated(kind="wordTransformation", example=_reflexive_word_example(["nos lavamos", "me lavo"]))
+    ).blueprint.to_blueprint()
+
+
+def test_multiword_validation_does_not_infer_reflexivity_from_infinitive():
+    example = _reflexive_word_example(["me lavo", "nos lavamos"])
+    example["table"]["baseWords"] = ["lavar"]
+    GeneratedBlueprintProposal.model_validate(
+        _generated(kind="wordTransformation", example=example)
+    ).blueprint.to_blueprint()
 
 
 def test_generated_reflexive_sentence_transformation_phrase_fills_one_blank():
@@ -664,7 +673,8 @@ def test_generated_reflexive_sentence_transformation_phrase_fills_one_blank():
         subject = "Yo" if cell["rowId"] == "r1" else "Nosotros"
         cell["sentence"] = [
             {"kind": "word", "text": subject},
-            {"kind": "blank", "id": f"blank-{cell['rowId']}"},
+            {"kind": "blank", "id": f"blank-{cell['rowId']}-0", "partIndex": 0},
+            {"kind": "blank", "id": f"blank-{cell['rowId']}-1", "partIndex": 1},
         ]
     blueprint = GeneratedBlueprintProposal.model_validate(
         _generated(kind="sentenceTransformation", example=example)
@@ -881,12 +891,11 @@ def test_generated_compound_three_part_mixed_transformation_passes():
     )
 
 
-def test_generated_compound_three_part_pronoun_must_match_row_person():
+def test_generated_compound_three_part_person_agreement_is_not_pydantic_language_rule():
     example = _compound_reflexive_example(["nos habremos levantado", "me habré levantado"])
-    with pytest.raises(ValueError, match="does not match the person"):
-        GeneratedBlueprintProposal.model_validate(
-            _generated(kind="wordTransformation", example=example)
-        ).blueprint.to_blueprint()
+    GeneratedBlueprintProposal.model_validate(
+        _generated(kind="wordTransformation", example=example)
+    ).blueprint.to_blueprint()
 
 
 def test_mixed_parts_label_none_for_uniform_modes():

@@ -1,4 +1,6 @@
 import uuid
+import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from database import Base, get_db
 from models.language import Language
+from models.language_ingestion_profiles import LanguageIngestionProfile
 from routers.auth import require_admin
 import routers.word_ingestion as word_ingestion_router_module
 from serve import app
@@ -57,6 +60,12 @@ def language(db_session):
     db_session.add(lang)
     db_session.commit()
     db_session.refresh(lang)
+    payload = json.loads(
+        (Path(__file__).resolve().parents[2] / "data" / "language-ingestion-profile-es.json")
+        .read_text(encoding="utf-8")
+    )
+    db_session.add(LanguageIngestionProfile(language_id=lang.id, **payload))
+    db_session.commit()
     return lang
 
 
@@ -140,6 +149,40 @@ def test_page_renders(admin_client, db_session):
     response = admin_client.get("/admin-panel/word-ingestion")
     assert response.status_code == 200
     assert "Paradigm tables" in response.text
+
+
+def test_language_profile_admin_api_loads_and_saves_generic_settings(admin_client, db_session, language):
+    languages = admin_client.get("/api/admin/word-ingestion/languages")
+    assert languages.status_code == 200
+    assert languages.json()["languages"][0]["id"] == str(language.id)
+
+    generic = Language(code="de", name="German")
+    db_session.add(generic)
+    db_session.commit()
+    path = f"/api/admin/word-ingestion/language-profiles/{generic.id}"
+    missing = admin_client.get(path)
+    assert missing.status_code == 200
+    assert missing.json()["profile"] is None
+    assert missing.json()["normalized"]["seed_inventories"] == {}
+
+    payload = {
+        "person_aliases": {"he": "he", "she": "he"},
+        "reflexive_pronoun_by_person": {},
+        "reflexive_lemma_suffixes": [],
+    }
+    saved = admin_client.put(path, json=payload)
+    assert saved.status_code == 200, saved.text
+    loaded = admin_client.get(path)
+    assert loaded.json()["profile"]["person_aliases"] == payload["person_aliases"]
+    assert loaded.json()["profile"]["seed_inventories"] == {}
+
+
+def test_language_profile_admin_api_rejects_bad_subtype_slug(admin_client, language):
+    response = admin_client.put(
+        f"/api/admin/word-ingestion/language-profiles/{language.id}",
+        json={"word_subtypes": {"verb": ["not-a-slug"]}},
+    )
+    assert response.status_code == 422
 
 
 def test_sequence_override_and_reset(admin_client, db_session):

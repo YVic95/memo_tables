@@ -93,3 +93,13 @@
 .word-ingestion .wi-exercise-detail{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:12px;background:#fbfcfe}
 .word-ingestion .wi-exercise-cell-parts{margin-top:4px;font-size:12px;color:var(--muted)}
 .word-ingestion .wi-exercise-cell-parts b{color:var(--ink)}
+.wi-profile-editor { margin-bottom: 16px; }
+.wi-profile-editor > summary { cursor: pointer; }
+.wi-profile-editor textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}

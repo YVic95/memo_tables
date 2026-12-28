@@ -286,16 +286,14 @@ class TestProperNounNotInventory:
 
 
 class TestSeedDedupe:
-    def test_seed_inventories_are_disjoint(self):
+    def test_seed_inventories_are_disjoint(self, db_session, language_es):
         from collections import defaultdict
-
-        from services.closed_class_inventories import SEED_INVENTORIES
+        from services.language_profiles import get_profile
 
         where = defaultdict(list)
-        for cats in SEED_INVENTORIES.values():
-            for category, words in cats.items():
-                for word in words:
-                    where[word].append(category)
+        for category, words in get_profile(db_session, language_es.id).seed_inventories.items():
+            for word in words:
+                where[word].append(category)
         overlaps = {w: c for w, c in where.items() if len(c) > 1}
         assert overlaps == {}
 

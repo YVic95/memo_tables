@@ -39,10 +39,14 @@ def _default_lemmatizer(db: Session, request: dict) -> Callable[[str], str | Non
     from models.language import Language
 
     target = db.get(Language, request["language_id"])
+    from services.language_profiles import get_profile
+
+    profile = get_profile(db, request["language_id"])
     return make_generative_lemmatizer(
         target_language_name=(target.name if target else "") or (target.code if target else ""),
         target_language_code=target.code if target else None,
         context_sentence=request.get("context_sentence"),
+        lemma_form_note=profile.lemma_form_note,
     )
 
 

@@ -74,6 +74,39 @@
 
   function setStatus(msg) { const el = $("#wiStatus"); if (el) el.textContent = msg; }
 
+  async function loadProfileLanguages() {
+    const select = $("#wiProfileLanguage");
+    if (!select) return;
+    const { languages } = await api("/api/admin/word-ingestion/languages");
+    select.innerHTML = languages.map((language) =>
+      `<option value="${esc(language.id)}">${esc(language.name)} (${esc(language.code)})</option>`
+    ).join("");
+    await loadLanguageProfile();
+  }
+
+  async function loadLanguageProfile() {
+    const languageId = $("#wiProfileLanguage")?.value;
+    if (!languageId) return;
+    const msg = $("#wiProfileMsg");
+    if (msg) msg.textContent = "Loading…";
+    try {
+      const data = await api(`/api/admin/word-ingestion/language-profiles/${encodeURIComponent(languageId)}`);
+      $("#wiProfileJson").value = JSON.stringify(data.profile || data.normalized, null, 2);
+      if (msg) msg.textContent = data.profile ? "Profile loaded." : "No saved profile; showing generic defaults.";
+    } catch (error) { if (msg) msg.textContent = error.message; }
+  }
+
+  async function saveLanguageProfile() {
+    const msg = $("#wiProfileMsg");
+    try {
+      const payload = JSON.parse($("#wiProfileJson").value);
+      await api(`/api/admin/word-ingestion/language-profiles/${encodeURIComponent($("#wiProfileLanguage").value)}`, {
+        method: "PUT", body: JSON.stringify(payload),
+      });
+      if (msg) msg.textContent = "Profile saved.";
+    } catch (error) { if (msg) msg.textContent = error.message; }
+  }
+
   function ruleStatus(r) {
     if (r.status === "blocked_no_blueprint_rows") return `<span class="pill warn">blocked — no blueprint rows</span>`;
     if (r.status === "no_template") return `<span class="pill bad">no template</span>`;
@@ -1289,6 +1322,9 @@
       if (tip) tip.classList.toggle("show");
     });
     $("#wiEnsureBtn").addEventListener("click", openEnsureModal);
+    $("#wiProfileLanguage").addEventListener("change", loadLanguageProfile);
+    $("#wiProfileLoad").addEventListener("click", loadLanguageProfile);
+    $("#wiProfileSave").addEventListener("click", saveLanguageProfile);
     const ensureModal = $("#wi-ensure-modal-overlay");
     ensureModal.querySelectorAll("[data-wi-modal-close]").forEach((button) =>
       button.addEventListener("click", closeEnsureModal));
@@ -1363,6 +1399,7 @@
     $("#wiQueueRefresh").addEventListener("click", loadQueue);
     loadSequence();
     loadTables();
+    loadProfileLanguages();
     loadPairs();
     loadWordCategories();
     loadWordPairs();

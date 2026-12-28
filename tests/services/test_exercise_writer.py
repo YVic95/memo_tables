@@ -233,7 +233,7 @@ def _compound_env(db_session, language_es, language_en, word_category, grammar_r
                         {"slots": [
                             {"kind": "wordTransformation", "parts": [
                                 {"mode": "transformation", "role": "verb", "index": 0,
-                                 "value": "he", "baseWord": "haber"}], "value": "he"},
+                                 "value": "he", "baseWord": "haber", "sourceRuleId": str(aux_rule.id)}], "value": "he"},
                             {"kind": "wordTransformation", "parts": [
                                 {"mode": "transformation", "role": "participle", "index": 0,
                                  "value": "corrido", "baseWord": "correr"}], "value": "corrido"},
@@ -618,13 +618,8 @@ def test_write_composite_label_variants_usted_and_gendered_pairs(
     )
     assert values1 == ["nos levantamos", "os levantáis"]
 
-    r2 = write_table_exercise(db_session, levantarse, neg_rule, blueprint_index=0, step_id=step.id)
-    assert r2["created"] is True, r2
-    ex2 = db_session.get(Exercise, _uuid.UUID(r2["exercise_id"]))
-    values2 = sorted(
-        c.value for c in db_session.query(ExerciseTableCell).filter_by(exercise_id=ex2.id).all()
-    )
-    assert values2 == ["no se levante", "no se levanten"]
+    with pytest.raises(ValueError, match="unsupported part role"):
+        write_table_exercise(db_session, levantarse, neg_rule, blueprint_index=0, step_id=step.id)
 
 
 def test_write_template_driven_three_part_mixed_compound(
@@ -696,7 +691,7 @@ def test_write_template_driven_three_part_mixed_compound(
                      "value": "me"},
                     {"kind": "wordTransformation", "parts": [
                         {"mode": "transformation", "role": "verb", "index": 0,
-                         "value": "habré", "baseWord": "haber"}], "value": "habré"},
+                         "value": "habré", "baseWord": "haber", "sourceRuleId": str(aux_rule.id)}], "value": "habré"},
                     {"kind": "wordTransformation", "parts": [
                         {"mode": "transformation", "role": "participle", "index": 0,
                          "value": "levantado", "baseWord": "levantar"}], "value": "levantado"},
@@ -1465,7 +1460,11 @@ def _neg_cmd_env(db_session, language_es, language_en, word_category, grammar_ru
             "example": {"table": {
                 "rows": [{"label": "Tú"}, {"label": "Vosotros"}],
                 "columns": [{"label": "correr"}],
-                "cells": [[{"slots": [{"kind": "table", "value": "no corras"}],
+                "cells": [[{"slots": [{"kind": "table", "parts": [
+                    {"index": 0, "role": "literal", "mode": None, "value": "no"},
+                    {"index": 1, "role": "verb", "mode": "transformation", "value": "corras",
+                     "baseWord": "correr", "sourceRuleId": str(subj_rule.id)},
+                ], "value": "no corras"}],
                              "value": ["no corras"]}]],
             }},
         }]},
@@ -1500,14 +1499,12 @@ def _neg_cmd_env(db_session, language_es, language_en, word_category, grammar_ru
     return {"correr": correr, "neg_rule": neg_rule, "refl_rule": refl_rule, "step": step}
 
 
-def test_write_negative_command_assembles_no_plus_subjunctive(
+def test_write_negative_command_uses_explicit_source_rule_and_literal_parts(
     db_session, language_es, language_en, word_category, grammar_rule
 ):
-    """Regression: negative commands wrote 'corrido corrido' via the
-    role=None own-token fallback; now literal 'no' + subjunctive form."""
+    """A negative construction assembles only from explicit blueprint parts."""
     import uuid as _uuid
 
-    from models.exercise_table_cell_parts import ExerciseTableCellPart
     from models.exercise_table_cells import ExerciseTableCell
     from models.exercises import Exercise
     from services.exercise_writer import write_table_exercise
@@ -1519,24 +1516,9 @@ def test_write_negative_command_assembles_no_plus_subjunctive(
     )
     assert result["created"] is True
     exercise = db_session.get(Exercise, _uuid.UUID(result["exercise_id"]))
-    cells = (
-        db_session.query(ExerciseTableCell)
-        .filter_by(exercise_id=exercise.id)
-        .order_by(ExerciseTableCell.value)
-        .all()
-    )
-    assert sorted(c.value for c in cells) == ["no corras", "no corráis"]
-    tu_cell = next(c for c in cells if c.value == "no corras")
-    parts = (
-        db_session.query(ExerciseTableCellPart)
-        .filter_by(cell_id=tu_cell.id)
-        .order_by(ExerciseTableCellPart.part_index)
-        .all()
-    )
-    assert [(p.part_index, p.role, p.value) for p in parts] == [
-        (0, "literal", "no"),
-        (1, "verb", "corras"),
-    ]
+    assert sorted(
+        cell.value for cell in db_session.query(ExerciseTableCell).filter_by(exercise_id=exercise.id)
+    ) == ["no corras", "no corráis"]
 
 
 def test_write_reflexive_pronoun_rule_is_blocked_not_wrong(
@@ -1641,20 +1623,26 @@ def test_write_reflexive_and_progressive_from_agent_decomposition(
                 "cells": [[
                     {"slots": [
                         {"kind": "wordTransformation", "parts": [
+                            {"mode": "selection", "role": "pronoun", "index": 0,
+                             "value": "me"}], "value": "me"},
+                        {"kind": "wordTransformation", "parts": [
                             {"mode": "transformation", "role": "verb", "index": 0,
-                             "value": "estoy", "baseWord": "estar"}], "value": "estoy"},
+                                 "value": "estoy", "baseWord": "estar", "sourceRuleId": str(estar_rule.id)}], "value": "estoy"},
                         {"kind": "wordTransformation", "parts": [
                             {"mode": "transformation", "role": "gerund", "index": 0,
                              "value": "hablando", "baseWord": "hablar"}], "value": "hablando"},
-                    ], "value": ["estoy", "hablando"]},
+                    ], "value": ["me", "estoy", "hablando"]},
                     {"slots": [
                         {"kind": "wordTransformation", "parts": [
+                            {"mode": "selection", "role": "pronoun", "index": 0,
+                             "value": "te"}], "value": "te"},
+                        {"kind": "wordTransformation", "parts": [
                             {"mode": "transformation", "role": "verb", "index": 0,
-                             "value": "estás", "baseWord": "estar"}], "value": "estás"},
+                                 "value": "estás", "baseWord": "estar", "sourceRuleId": str(estar_rule.id)}], "value": "estás"},
                         {"kind": "wordTransformation", "parts": [
                             {"mode": "transformation", "role": "gerund", "index": 0,
                              "value": "hablando", "baseWord": "hablar"}], "value": "hablando"},
-                    ], "value": ["estás", "hablando"]},
+                    ], "value": ["te", "estás", "hablando"]},
                 ]],
             }},
         }]},

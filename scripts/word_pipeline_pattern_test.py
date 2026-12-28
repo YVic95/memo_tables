@@ -1,4 +1,6 @@
-"""Whole-pipeline pattern test (UI-2 run path, Jev-only decider).
+"""Spanish-only whole-pipeline pattern test (UI-2 run path, Jev-only decider).
+
+This experiment uses es→en examples and is not a cross-language calibration set.
 
 For each case word: the REAL run_word_ingestion_events pipeline
 (lookup -> classify -> pattern derive -> chunked suitability) with

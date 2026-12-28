@@ -62,6 +62,7 @@ from models.word_tasks import WordTask
 from models.word_ingestion_decisions import WordIngestionDecision
 from models.word_ingestion_sequence_steps import WordIngestionSequenceStep
 from models.closed_class_inventories import ClosedClassInventory, ClosedClassInventoryItem
+from models.language_ingestion_profiles import LanguageIngestionProfile
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

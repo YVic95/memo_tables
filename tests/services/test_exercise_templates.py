@@ -19,6 +19,9 @@ from services.exercise_templates import (
     related_accepted_template_context,
 )
 
+_ES_REFLEXIVE_PRONOUNS = {"me", "te", "se", "nos", "os"}
+_ES_REFLEXIVE_LEMMA_SUFFIXES = ("se",)
+
 
 def test_list_word_types_exposes_word_category_slugs(db_session, grammar_rule):
     assert list_word_types(db_session) == [{"slug": "noun", "name": "Nouns"}]
@@ -318,7 +321,7 @@ def test_derive_word_transformation_reflexive_hybrid_parts():
         ],
         "baseWords": ["lavarse"],
     }}
-    derived = derive_grid_example(source, "wordTransformation")
+    derived = derive_grid_example(source, "wordTransformation", reflexive_pronouns=_ES_REFLEXIVE_PRONOUNS, reflexive_lemma_suffixes=_ES_REFLEXIVE_LEMMA_SUFFIXES)
     assert derived["table"]["kinds"] == ["variantSelection", "wordTransformation"]
     cell = derived["table"]["cells"][1][0]
     assert cell["value"] == ["nos", "lavamos"]
@@ -334,7 +337,7 @@ def test_derive_word_transformation_reflexive_hybrid_parts():
     assert verb_part["baseWordIndex"] == 0
     assert verb_part["baseWord"] == "lavar"
 
-    derived_variant = derive_grid_example(source, "variantSelection")
+    derived_variant = derive_grid_example(source, "variantSelection", reflexive_pronouns=_ES_REFLEXIVE_PRONOUNS, reflexive_lemma_suffixes=_ES_REFLEXIVE_LEMMA_SUFFIXES)
     assert derived_variant["table"]["kinds"] == ["variantSelection", "variantSelection"]
     assert derived_variant["table"]["cells"][1][0]["value"] == ["nos", "lavamos"]
 
@@ -352,7 +355,7 @@ def test_derive_word_transformation_three_part_compound_mixed():
         ],
         "baseWords": ["levantarse"],
     }}
-    derived = derive_grid_example(source, "wordTransformation")
+    derived = derive_grid_example(source, "wordTransformation", reflexive_pronouns=_ES_REFLEXIVE_PRONOUNS, reflexive_lemma_suffixes=_ES_REFLEXIVE_LEMMA_SUFFIXES)
     assert derived["table"]["kinds"] == [
         "variantSelection", "wordTransformation", "wordTransformation",
     ]
@@ -404,7 +407,7 @@ def test_derive_combined_sentence_from_nested_single_slot_source():
             }]}],
         ],
     }}
-    derived = derive_combined_sentence_example(source, "sentenceTransformation")
+    derived = derive_combined_sentence_example(source, "sentenceTransformation", reflexive_pronouns=_ES_REFLEXIVE_PRONOUNS, reflexive_lemma_suffixes=_ES_REFLEXIVE_LEMMA_SUFFIXES)
     assert derived["table"]["kinds"] == ["variantSelection", "sentenceTransformation"]
     cell = derived["table"]["cells"][0][0]
     assert cell["value"] == ["me", "lavo"]
@@ -500,7 +503,7 @@ def test_derive_from_per_part_source_rejoins_full_form():
             ]}],
         ],
     }}
-    derived = derive_grid_example(source, "variantSelection", "wordTransformation")
+    derived = derive_grid_example(source, "variantSelection", "wordTransformation", reflexive_pronouns=_ES_REFLEXIVE_PRONOUNS, reflexive_lemma_suffixes=_ES_REFLEXIVE_LEMMA_SUFFIXES)
     assert derived["table"]["kinds"] == ["variantSelection", "variantSelection"]
     assert derived["table"]["cells"][0][0]["value"] == ["me", "lavo"]
     assert derived["table"]["cells"][1][0]["value"] == ["nos", "lavamos"]
@@ -561,7 +564,7 @@ def test_nest_grid_example_reflexive_parts_modes_and_plain_base():
         ],
         "baseWords": ["lavarse"],
     }}
-    nested = nest_grid_example(source, "table")
+    nested = nest_grid_example(source, "table", reflexive_pronouns=_ES_REFLEXIVE_PRONOUNS, reflexive_lemma_suffixes=_ES_REFLEXIVE_LEMMA_SUFFIXES)
     assert nested["table"]["kinds"] == ["table"]
     pronoun_part, verb_part = nested["table"]["cells"][1][0]["slots"][0]["parts"]
     assert pronoun_part["role"] == "pronoun"

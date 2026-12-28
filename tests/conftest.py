@@ -1,4 +1,6 @@
 import uuid
+import json
+from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
@@ -48,6 +50,7 @@ from models.word_tasks import WordTask
 from models.word_ingestion_decisions import WordIngestionDecision
 from models.word_ingestion_sequence_steps import WordIngestionSequenceStep
 from models.closed_class_inventories import ClosedClassInventory, ClosedClassInventoryItem
+from models.language_ingestion_profiles import LanguageIngestionProfile
 
 # Register a SQLite-compatible compilation for the PostgreSQL UUID type
 from sqlalchemy.dialects.sqlite.base import SQLiteTypeCompiler
@@ -94,6 +97,12 @@ def language_es(db_session):
     db_session.add(lang)
     db_session.commit()
     db_session.refresh(lang)
+    profile_data = json.loads(
+        (Path(__file__).resolve().parents[1] / "data" / "language-ingestion-profile-es.json")
+        .read_text(encoding="utf-8")
+    )
+    db_session.add(LanguageIngestionProfile(language_id=lang.id, **profile_data))
+    db_session.commit()
     return lang
 
 

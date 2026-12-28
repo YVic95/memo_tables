@@ -1,4 +1,8 @@
-"""Assign word_subtypes to existing blueprints by exact rule name (admin-approved).
+"""Spanish-only migration helper: assign subtypes to existing es blueprints.
+
+Do not rerun this one-off for other languages; profile vocabularies and rule data differ.
+
+Assign word_subtypes to existing blueprints by exact rule name (admin-approved).
 
 Only paradigm-pattern rules are tagged — where a pattern mismatch makes
 the exercise wrong (e.g. a regular verb in an o->ue stem-changing lesson).

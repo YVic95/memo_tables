@@ -4,7 +4,7 @@ import copy
 import json
 import re
 import unicodedata
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -26,24 +26,10 @@ SUPPORTED_WORD_TYPES = get_args(WordType)
 # used to deterministic-filter suitability candidates (plan: word pattern
 # routing). Empty word_subtypes on a blueprint = generic (any word of the
 # word_types applies). Tags are per-category in meaning where noted.
-WordSubtype = Literal[
-    # verbs
-    "regular", "stem_e_ie", "stem_o_ue", "stem_e_i", "irregular_yo",
-    "double_irregular", "irregular_future", "irregular_preterite",
-    "irregular_participle", "suppletive", "defective",
-    # nouns
-    "gender_exception", "meaning_by_gender", "plural_es",
-    "plural_invariable", "uncountable", "compound",
-    # adjectives
-    "invariable_gender", "apocopated", "irregular_comparative",
-    # adverbs
-    "mente_derived", "irregular_suppletive", "time", "place",
-    "frequency", "manner", "degree",
-]
-SUPPORTED_WORD_SUBTYPES = get_args(WordSubtype)
+WordSubtype = Annotated[str, Field(pattern=r"^[a-z0-9_]+$")]
 WORD_SUBTYPES_DESCRIPTION = (
     "Optional finer subtypes (within word_types) this blueprint applies to, "
-    "e.g. stem_o_ue for o->ue stem-changing verbs. Empty = generic: applies "
+    "e.g. a language-specific inflectional or semantic pattern. Empty = generic: applies "
     "to any word of the listed word types. Slugs only; admin-editable."
 )
 WORD_TYPES_DESCRIPTION = (
@@ -52,83 +38,9 @@ WORD_TYPES_DESCRIPTION = (
     "determined to be one of these types (for example noun). Slugs only; admin-editable."
 )
 
-# English function/content words that must never appear as (part of) a table cell
-# value in generated output; English belongs in translation fields. Spanish
-# homographs that are legitimate values (a, no, se, es, la, el) are excluded.
-_ENGLISH_VALUE_WORDS = {
-    "the", "to", "is", "are", "was", "were", "changes", "stays", "change", "stay",
-    "used", "using", "before", "after", "word", "words", "first", "second", "one",
-    "many", "new", "more", "than", "this", "that", "with", "without", "for", "and",
-}
-_ARTICLES = {"el", "la", "los", "las", "un", "una", "unos", "unas"}
-
-
 def _fold(value: str) -> str:
     decomposed = unicodedata.normalize("NFD", str(value).casefold())
     return "".join(char for char in decomposed if unicodedata.category(char) != "Mn")
-
-
-def _person_groups(label: str) -> set[str]:
-    tokens = set(re.findall(r"[a-z]+", _fold(label)))
-    groups = set()
-    if "yo" in tokens:
-        groups.add("yo")
-    if "tu" in tokens:
-        groups.add("tu")
-    if tokens & {"el", "ella", "usted"}:
-        groups.add("el_ella_usted")
-    if tokens & {"nosotros", "nosotras"}:
-        groups.add("nosotros")
-    if tokens & {"vosotros", "vosotras"}:
-        groups.add("vosotros")
-    if tokens & {"ellos", "ellas", "ustedes"}:
-        groups.add("ellos")
-    return groups
-
-
-# The one multiword transformation case: reflexive verb forms are a reflexive
-# pronoun plus the conjugated verb ("me lavo", "nos lavamos"). A generated
-# two-word cell value is accepted only when it matches this pattern exactly:
-# pronoun token, infinitive ending in -se, and pronoun agreeing with the
-# person named by the cell's row label.
-_REFLEXIVE_PRONOUN_BY_PERSON = {
-    "yo": "me",
-    "tu": "te",
-    "el_ella_usted": "se",
-    "nosotros": "nos",
-    "vosotros": "os",
-    "ellos": "se",
-}
-_REFLEXIVE_PRONOUNS = set(_REFLEXIVE_PRONOUN_BY_PERSON.values())
-
-
-def _check_reflexive_phrase(value: str, base_word: object, row_label: object, *, match_person: bool = True) -> None:
-    tokens = [token.strip(".,:;!?()").casefold() for token in value.split()]
-    if len(tokens) != 2 or tokens[0] not in _REFLEXIVE_PRONOUNS:
-        raise ValueError(
-            "Multiword transformation values are only allowed for reflexive forms "
-            "(a reflexive pronoun such as me/te/se/nos/os plus the verb form, "
-            "from an infinitive ending in -se); use one word otherwise"
-        )
-    if not isinstance(base_word, str) or not base_word.strip().casefold().endswith("se"):
-        raise ValueError(
-            "Multiword transformation values are only allowed from a reflexive "
-            "infinitive ending in -se (for example lavarse); use one word otherwise"
-        )
-    if not match_person:
-        return
-    groups = _person_groups(str(row_label or ""))
-    if len(groups) != 1:
-        raise ValueError(
-            "A two-word reflexive form needs a row label naming exactly one person "
-            "so the pronoun can be checked"
-        )
-    expected = _REFLEXIVE_PRONOUN_BY_PERSON[next(iter(groups))]
-    if tokens[0] != expected:
-        raise ValueError(
-            f"Reflexive pronoun {tokens[0]!r} does not match the person in row "
-            f"label {row_label!r} (expected {expected!r})"
-        )
 
 
 def _decomposed_value_ok(value: object, parts: object) -> bool:
@@ -149,32 +61,12 @@ def _decomposed_value_ok(value: object, parts: object) -> bool:
 
 
 def _check_compound_phrase(value: str, base_word: object, row_label: object, parts: object) -> None:
-    """Validate a generated multiword transformation target.
-
-    Decomposed targets (2-5 one-word parts with explicit modes, joined to
-    the value) are compound constructions: pronoun+verb, auxiliary+
-    participle/gerund, or pronoun+auxiliary+participle. When the first
-    part is a pronoun selection, its token must match the row person.
-    Undecomposed multiword targets keep the strict reflexive-only rule.
-    """
-    tokens = [token.strip(".,:;!?()").casefold() for token in value.split()]
-    if _decomposed_value_ok(value, parts):
-        first = parts[0] if isinstance(parts, list) and parts else {}
-        if isinstance(first, dict) and first.get("role") == "pronoun":
-            groups = _person_groups(str(row_label or ""))
-            if len(groups) != 1:
-                raise ValueError(
-                    "A compound reflexive form needs a row label naming exactly "
-                    "one person so the pronoun part can be checked"
-                )
-            expected = _REFLEXIVE_PRONOUN_BY_PERSON[next(iter(groups))]
-            if tokens[0] != expected:
-                raise ValueError(
-                    f"Reflexive pronoun {tokens[0]!r} does not match the person in row "
-                    f"label {row_label!r} (expected {expected!r})"
-                )
-        return
-    _check_reflexive_phrase(value, base_word, row_label)
+    """Require multiword values to be fully represented by one-word parts."""
+    if len(value.split()) > 1 and not _decomposed_value_ok(value, parts):
+        raise ValueError(
+            "Multiword transformation values must be decomposed into ordered "
+            "one-word parts whose values join exactly to the complete value"
+        )
 
 
 def _validate_cell_parts(cell: dict, *, require_mode: bool = False) -> None:
@@ -223,7 +115,7 @@ def _validate_cell_parts(cell: dict, *, require_mode: bool = False) -> None:
         if "baseWord" in part:
             base_word = part["baseWord"]
             if not isinstance(base_word, str) or not base_word.strip() or len(base_word.split()) != 1:
-                raise ValueError("Part baseWord must be a single word (for reflexive verbs, the infinitive without -se, such as lavar)")
+                raise ValueError("Part baseWord must be a single-word lexical base form")
     cell_value = cell.get("value")
     if not isinstance(cell_value, str) or cell_value.split() != values:
         raise ValueError("Cell parts joined by a space must equal the cell value")
@@ -589,7 +481,7 @@ class ExerciseBlueprint(StrictModel):
                     if len(slot_parts) >= 2 and slot_parts[0].get("role") == "pronoun" and slot_parts[0].get("mode") != "selection":
                         raise ValueError(
                             "Reflexive pronoun part must be selection (pick me/te/se/nos/os for the person); "
-                            "only the verb part is transformed, from the plain base without -se"
+                            "only the inflecting part is transformed from its declared base form"
                         )
 
         if self.kind == "table":
@@ -671,8 +563,6 @@ class ExerciseBlueprint(StrictModel):
             # choice-per-cell examples still load but are not generated.
             table = self.example["table"]
             rows = table.get("rows", []) if isinstance(table.get("rows"), list) else []
-            row_labels = {row.get("id"): row.get("label") for row in rows if isinstance(row, dict)}
-            base_words = table.get("baseWords") or []
             blank_ids: set[str] = set()
             counted_sentences: set[int] = set()
             for pseudo in _slot_cells(table):
@@ -687,9 +577,7 @@ class ExerciseBlueprint(StrictModel):
                 parts = pseudo["parts"]
                 cell_value = pseudo.get("value")
                 if isinstance(cell_value, str) and len(cell_value.split()) > 1:
-                    base_index = pseudo.get("baseWordIndex")
-                    base_word = base_words[base_index] if isinstance(base_index, int) and 0 <= base_index < len(base_words) else None
-                    _check_reflexive_phrase(cell_value, base_word, row_labels.get(pseudo.get("rowId")))
+                    _check_compound_phrase(cell_value, None, None, pseudo.get("parts"))
                 if "sentence" in pseudo:
                     sentence = pseudo.get("sentence")
                     if not isinstance(sentence, list):
@@ -793,11 +681,9 @@ class ExerciseBlueprint(StrictModel):
                         normalized = token.strip(".,:;!?()").casefold()
                         if normalized != answer_token:
                             continue
-                        if text.strip().startswith("(") or normalized not in _ARTICLES:
-                            raise ValueError(
-                                "The correct answer must not be copied verbatim in the visible prompt; "
-                                "the cue must require a mapping (referent, subject form, verb ending, or article+noun)"
-                            )
+                        raise ValueError(
+                            "The correct answer must not appear as a complete word segment in the visible prompt"
+                        )
 
         table = self.example.get("table") if isinstance(self.example.get("table"), dict) else {}
         if self.kind in {"table", "wordTransformation", "sentenceTransformation", "variantSelection"}:
@@ -810,22 +696,10 @@ class ExerciseBlueprint(StrictModel):
                             "Table cell values must be complete word forms, not stem chunks, fragments, "
                             "or stem-plus-ending assemblies; use real verbs as columns instead of a filler column"
                         )
-                    hits = _ENGLISH_VALUE_WORDS & set(re.findall(r"[a-záéíóúüñ]+", value.casefold()))
-                    if hits:
-                        raise ValueError(
-                            f"Table cell values must be in the target language; English word(s) "
-                            f"{sorted(hits)} found in value {value!r} - put English in translation fields"
-                        )
 
-        # Generated multiword transformation targets are only the reflexive
-        # pronoun-plus-verb form, mechanically checked against the row person.
-        # Parts, when generated, must carry an explicit per-part mode.
+        # Multiword values must be represented by one-word parts. Linguistic
+        # agreement checks require language context and do not belong here.
         if self.kind in {"wordTransformation", "sentenceTransformation"}:
-            row_labels = {
-                row.get("id"): row.get("label")
-                for row in table.get("rows", []) if isinstance(row, dict)
-            }
-            base_words = table.get("baseWords") or []
             for pseudo in _slot_cells(table):
                 if pseudo.get("_slotKind") not in {"wordTransformation", "sentenceTransformation", "variantSelection"}:
                     continue
@@ -833,21 +707,7 @@ class ExerciseBlueprint(StrictModel):
                     _validate_cell_parts(pseudo, require_mode=True)
                 value = pseudo.get("value")
                 if isinstance(value, str) and len(value.split()) > 1:
-                    idx = pseudo.get("baseWordIndex")
-                    base_word = base_words[idx] if isinstance(idx, int) and 0 <= idx < len(base_words) else None
-                    _check_compound_phrase(value, base_word, row_labels.get(pseudo.get("rowId")), pseudo.get("parts"))
-
-        if self.kind in {"table", "wordTransformation"}:
-            column_labels = [
-                str(column.get("label", "")) for column in table.get("columns", [])
-                if isinstance(column, dict)
-            ]
-            person_columns = sum(1 for label in column_labels if _person_groups(label))
-            if person_columns >= 2:
-                raise ValueError(
-                    "Conjugated-verb grids must put persons as rows and verbs as columns, "
-                    "never persons as columns"
-                )
+                    _check_compound_phrase(value, None, None, pseudo.get("parts"))
 
         # Generated rows are the paradigm axis: they must identify their
         # GrammarRuleRow by (table_no, position) from the supplied context.

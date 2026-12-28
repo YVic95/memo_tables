@@ -40,8 +40,8 @@ from models.word_rule_assignments import WordRuleAssignment
 from models.word_translations import WordTranslation
 from services.exercise_content_hash import compute_content_hash
 from services.sentence_persistence import persist_sentence
+from services.language_profiles import get_profile
 from services.word_paradigm_ensure import (
-    AUXILIARY_WORDS,
     _ensure_multiword_prerequisites,
     _find_aux_rule,
     _rule_is_multiword_construction,
@@ -50,9 +50,7 @@ from services.word_paradigm_ensure import (
     clitic_for_label,
     find_form_by_row_label as _find_form_by_row_label,
     find_own_token_form as _find_own_token_form,
-    find_present_subjunctive_rule,
     find_stem_form,
-    is_negative_command_name,
     multiword_part_templates,
     person_key,
 )
@@ -616,45 +614,12 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
             f"rule {rule.name!r} has pronoun parts but no agent decomposition "
             f"is cached for {word.text!r}; run Generate paradigms (step 4) first"
         )
-    neg_cmd = is_negative_command_name(rule.name)
-    subj_rule = find_present_subjunctive_rule(db) if neg_cmd else None
     rows = _resolve_rows(db, rule.id, blueprint)
 
     resolved_rows = []
     for row in rows:
         parts = []
         templates_for_row = templates
-        if (row.label or "").strip().casefold().endswith(", no"):
-            # Negated periphrastic rows: "no voy a abrir" — literal "no" first.
-            templates_for_row = [
-                {"role": "literal", "mode": None, "base_word": None, "value": "no"}
-            ] + templates
-        if neg_cmd:
-            # Negative commands: literal 'no' + present-subjunctive form.
-            # The blueprint's tokenized role=None parts carry no semantics.
-            # Composite words insert their clitic part between the two.
-            templates_for_row = [
-                {"role": "literal", "mode": None, "base_word": None, "value": "no"},
-            ]
-            if composite:
-                templates_for_row.append(
-                    {"role": "pronoun", "mode": "selection", "base_word": None}
-                )
-            templates_for_row.append(
-                {"role": "verb", "mode": "transformation",
-                 "base_word": (stem_word or word).text}
-            )
-        elif composite and not any(
-            t.get("role") == "pronoun" for t in templates_for_row
-        ):
-            # Blueprint specs for non-composite examples have no pronoun
-            # part; insert the clitic before the finite part (after a
-            # leading literal such as negated-row 'no').
-            _clitic_spec = {"role": "pronoun", "mode": "selection", "base_word": None}
-            if templates_for_row and templates_for_row[0].get("role") == "literal":
-                templates_for_row = [templates_for_row[0], _clitic_spec] + templates_for_row[1:]
-            else:
-                templates_for_row = [_clitic_spec] + templates_for_row
         for part_index, template in enumerate(templates_for_row):
             base_text = (template.get("base_word") or "").lower()
             role = template.get("role")
@@ -666,11 +631,11 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     "_form": None, "_word": None,
                 })
             elif role == "pronoun":
-                token = clitic_for_label(decomp, row.label) if decomp else None
+                token = clitic_for_label(decomp, row.label, get_profile(db, word.language_id)) if decomp else None
                 if not token:
                     raise ValueError(
-                        f"missing clitic token for {word.text!r} at row {row.label!r} "
-                        "in agent decomposition; run Generate paradigms (step 4) first"
+                        f"missing attached token for {word.text!r} at row {row.label!r}; "
+                        "run Generate paradigms (step 4) first"
                     )
                 token_word, token_form = _token_word_and_form(db, word, token)
                 parts.append({
@@ -680,16 +645,20 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     "base_word_id": str(token_word.id) if token_word else None,
                     "_form": token_form, "_word": token_word,
                 })
-            elif base_text in AUXILIARY_WORDS and base_text != word.text.lower():
+            elif (
+                template.get("source_rule_id")
+                or base_text in get_profile(db, word.language_id).auxiliary_words
+            ) and base_text != word.text.lower():
+                if not template.get("source_rule_id"):
+                    raise ValueError(
+                        f"auxiliary part {base_text!r} in rule {rule.name!r} needs an explicit sourceRuleId"
+                    )
                 aux_word = (
                     db.query(BaseWord)
-                    .filter(
-                        BaseWord.text == base_text,
-                        BaseWord.language_id == word.language_id,
-                    )
+                    .filter(BaseWord.text == base_text, BaseWord.language_id == word.language_id)
                     .first()
                 )
-                aux_rule = _find_aux_rule(db, base_text, rule) if aux_word else None
+                aux_rule = _find_aux_rule(db, base_text, rule, template.get("source_rule_id")) if aux_word else None
                 form = (
                     _find_form_by_row_label(
                         db, aux_word.id, row.label,
@@ -699,7 +668,7 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                 )
                 if form is None:
                     raise ValueError(
-                        f"missing auxiliary form: {base_text!r} at row {row.label!r}; "
+                        f"missing component form: {base_text!r} at row {row.label!r}; "
                         "run Generate paradigms (step 4) so prerequisites are ensured"
                     )
                 parts.append({
@@ -708,22 +677,24 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     "word_form_id": str(form.id), "base_word_id": str(aux_word.id),
                     "_form": form, "_word": aux_word,
                 })
-            elif neg_cmd and role == "verb":
-                verb_word = stem_word or word
+            elif template.get("source_rule_id") and base_text == word.text.lower():
+                try:
+                    source_rule_id = uuid.UUID(str(template["source_rule_id"]))
+                except (ValueError, TypeError):
+                    raise ValueError(f"invalid sourceRuleId for part {part_index}") from None
                 form = _find_form_by_row_label(
-                    db, verb_word.id, row.label,
-                    preferred_rule_id=subj_rule.id if subj_rule else None,
+                    db, word.id, row.label, preferred_rule_id=source_rule_id
                 )
                 if form is None:
                     raise ValueError(
-                        f"missing present-subjunctive form for {verb_word.text!r} at row "
-                        f"{row.label!r}; run Generate paradigms (step 4) first"
+                        f"missing form for {word.text!r} at row {row.label!r} "
+                        "under the explicitly referenced source rule"
                     )
                 parts.append({
                     "part_index": part_index, "role": role,
                     "mode": template.get("mode"), "value": form.form,
-                    "word_form_id": str(form.id), "base_word_id": str(verb_word.id),
-                    "_form": form, "_word": verb_word,
+                    "word_form_id": str(form.id), "base_word_id": str(word.id),
+                    "_form": form, "_word": word,
                 })
             elif role == "verb" and composite:
                 form = find_stem_form(db, stem_word, rule.name, row.label)
@@ -747,8 +718,6 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     "_form": None, "_word": infinitive_word,
                 })
             elif role not in ("participle", "gerund"):
-                # role=None tokenized parts (and any unhandled role) must
-                # never fall back to an unrelated own-token form.
                 raise ValueError(
                     f"unsupported part role {role!r} in rule {rule.name!r} "
                     f"at row {row.label!r}; assembly is blocked for this rule"
@@ -761,10 +730,10 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                         f"(role={role!r}); run Generate paradigms (step 4) first"
                     )
                 parts.append({
-                    "part_index": part_index, "role": role or "form",
+                    "part_index": part_index, "role": role,
                     "mode": template.get("mode"), "value": form.form,
-                    "word_form_id": str(form.id), "base_word_id": str(word.id),
-                    "_form": form, "_word": word,
+                    "word_form_id": str(form.id), "base_word_id": str((stem_word or word).id),
+                    "_form": form, "_word": stem_word or word,
                 })
         # Parts were appended 1:1 in template order: carry each template's
         # slot kind (combined blueprints) onto its resolved part.
@@ -1128,12 +1097,13 @@ def _write_sentence_table_exercise(
         if row_slots:
             preferred_slot = row_slots[_preferred_slot_index(blueprint, row_slots)]
             slot_parts = preferred_slot.get("parts") or []
-        clitic = clitic_for_label(decomp, row.label) if stem_word is not None else None
+        clitic = clitic_for_label(decomp, row.label, get_profile(db, word.language_id)) if stem_word is not None else None
         stem_form = stem_forms.get(row.id)
-        enclitic = bool(
-            clitic and form.form.endswith(clitic) and len(form.form) > len(clitic)
+        blueprint_has_pronoun_part = any(
+            isinstance(part, dict) and part.get("role") == "pronoun"
+            for part in slot_parts
         )
-        if clitic and stem_form is not None and not enclitic:
+        if clitic and stem_form is not None and blueprint_has_pronoun_part:
             token_word, token_form = _token_word_and_form(db, word, clitic)
             parts = [
                 {
@@ -1892,6 +1862,16 @@ def write_table_exercise(
     if _example_row_filtered:
         rows = [rows[i] for i in _matched]
 
+    _example_table = (blueprint.get("example") or {}).get("table") or {}
+    _example_cells = _example_table.get("cells") or []
+    _blueprint_has_pronoun_part = any(
+        isinstance(part, dict) and part.get("role") == "pronoun"
+        for cell_column in _example_cells if isinstance(cell_column, list)
+        for cell in cell_column if isinstance(cell, dict)
+        for slot in (cell.get("slots") or []) if isinstance(slot, dict)
+        for part in (slot.get("parts") or [])
+    )
+
     missing = [
         r.label for r in rows if r.id not in forms and r.id not in stem_forms
     ]
@@ -1900,7 +1880,7 @@ def write_table_exercise(
 
     def _simple_cell(row, form):
         if _stem_simple is not None:
-            clitic = clitic_for_label(_decomp_simple, row.label)
+            clitic = clitic_for_label(_decomp_simple, row.label, get_profile(db, word.language_id))
             stem_assignment = (
                 db.query(WordRuleAssignment)
                 .filter_by(base_word_id=_stem_simple.id, grammar_rule_id=rule.id)
@@ -1916,12 +1896,7 @@ def write_table_exercise(
                 if stem_assignment
                 else None
             )
-            enclitic = bool(
-                clitic
-                and form.form.endswith(clitic)
-                and len(form.form) > len(clitic)
-            )
-            if clitic and stem_form and not enclitic:
+            if clitic and stem_form and _blueprint_has_pronoun_part:
                 return f"{clitic} {stem_form.form}", stem_form, _stem_simple, clitic
         return form.form, form, word, None
 

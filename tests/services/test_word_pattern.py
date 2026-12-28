@@ -35,7 +35,25 @@ def test_generative_extractor_prompt_and_parse():
         "tags": ["regular"],
     }
     assert "hablar" in fake.prompts[0]
-    assert "stem change" in fake.prompts[0]
+    assert "language-specific" in fake.prompts[0]
+
+
+def test_missing_profile_pattern_prompt_has_no_spanish_guidance_or_tags():
+    fake = _FakeChainModel({
+        "pattern": "regular",
+        "facts": "This verb follows the regular conjugation pattern.",
+        "tags": ["stem_o_ue"],
+    })
+    extract = make_generative_pattern_extractor(
+        target_language_name="German",
+        pattern_guidance={},
+        allowed_subtypes={},
+        model=fake,
+    )
+    result = extract("machen", "verb")
+    assert result["tags"] == []
+    assert "-ar" not in fake.prompts[0]
+    assert "no subtype vocabulary is configured" in fake.prompts[0].casefold()
 
 
 def test_derive_prefers_stored_task_pattern(db_session, language_es, word_category):

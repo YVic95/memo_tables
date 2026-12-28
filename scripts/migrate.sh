@@ -13,6 +13,9 @@ fi
 echo "Running Alembic migrations..."
 uv run alembic upgrade head
 
+echo "Seeding bundled language ingestion profiles when languages are present..."
+uv run python scripts/seed_language_profiles.py
+
 # Assign admin role claim to the admin user from .env
 if [ -f .env ]; then
     source .env

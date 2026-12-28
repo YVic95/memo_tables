@@ -1,9 +1,24 @@
-<link rel="stylesheet" href="/static/css/word-ingestion.css?v=14">
-<script src="/static/js/word-ingestion.js?v=43" defer></script>
+<link rel="stylesheet" href="/static/css/word-ingestion.css?v=15">
+<script src="/static/js/word-ingestion.js?v=44" defer></script>
 <section class="word-ingestion" aria-label="Word ingestion">
   <header class="wi-head">
     <h1>Word ingestion</h1>
   </header>
+
+  <details class="card wi-profile-editor">
+    <summary><strong>Language ingestion profiles</strong></summary>
+    <p class="note">Per-target-language seeds and morphology guidance. A missing profile uses generic behavior and never Spanish data.</p>
+    <div class="toolbar">
+      <label>Language <select id="wiProfileLanguage" aria-label="Profile target language"></select></label>
+      <button type="button" class="btn secondary" id="wiProfileLoad">Load</button>
+    </div>
+    <label for="wiProfileJson">Profile JSON</label>
+    <textarea id="wiProfileJson" rows="16" spellcheck="false" aria-label="Language profile JSON"></textarea>
+    <div class="actions">
+      <button type="button" class="btn" id="wiProfileSave">Save profile</button>
+      <span class="stage-note" id="wiProfileMsg" role="status" style="margin:0"></span>
+    </div>
+  </details>
 
   <nav class="wi-stepper" id="wiSequence" role="tablist" aria-label="Word ingestion steps">
     <div class="empty" style="flex:1">Loading steps…</div>

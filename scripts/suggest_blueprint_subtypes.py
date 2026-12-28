@@ -1,4 +1,6 @@
-"""Dry-run subtype suggestions for existing blueprints (writes NOTHING).
+"""Spanish-only dry-run subtype suggestions for existing es blueprints (writes NOTHING).
+
+Do not rerun this one-off for other languages; it uses Spanish rule-name keywords.
 
 Proposes `word_subtypes` per blueprint from rule-name keywords, for admin
 review in the template editor (plan: deterministic pattern routing).

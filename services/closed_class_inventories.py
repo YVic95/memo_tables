@@ -3,7 +3,7 @@
 Collection is deterministic (no LLM) and category-scoped — admin approves:
 sources are (a) tokens from blueprint examples of the category's rules,
 (b) frequent lesson-markdown tokens that are in the category's curated
-seed inventory for the language (SEED_INVENTORIES) or already found via
+seed inventory from the language profile or already found via
 (a)/(c) — lesson text is never dumped wholesale into a category,
 (c) existing lexicon rows of the category. Provenance is stored per item.
 Re-collecting deletes candidate items no longer found by any source
@@ -72,111 +72,6 @@ from services.lesson_rule_mapping import _read_markdown
 
 _TOKEN_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 LESSON_TOKEN_MIN_COUNT = 3
-
-# Curated seed inventories per language code + light category (plan §4.2
-# "known inventory lists"). These gate the lesson-markdown source: a lesson
-# token becomes a candidate for a category only if it is in that category's
-# seed set. Admin approval remains the final word; seeds only need to be
-# the standard closed-class membership for the language. Languages without
-# seeds get blueprint/existing sources only.
-SEED_INVENTORIES: dict[str, dict[str, tuple[str, ...]]] = {
-    "es": {
-        # Spanish articles: definite (incl. neuter lo) + indefinite. The
-        # indefinite set doubles as forms of numeral uno — filed here once.
-        "article": ("el", "la", "los", "las", "un", "una", "unos", "unas", "lo"),
-        "preposition": (
-            "a", "ante", "bajo", "cabe", "con", "contra", "de", "desde",
-            "durante", "en", "entre", "excepto", "hacia", "hasta", "mediante",
-            "menos", "para", "por", "salvo", "según", "sin", "sobre", "tras",
-            "vía",
-        ),
-        "pronoun": (
-            # Personal (subject + stressed oblique)
-            "yo", "tú", "él", "ella", "ello", "nosotros", "nosotras",
-            "vosotros", "vosotras", "ellos", "ellas", "usted", "ustedes",
-            "mí", "ti", "sí", "conmigo", "contigo", "consigo",
-            # Clitics (lo/la/los/las double as articles — filed there, once)
-            "me", "te", "se", "nos", "os", "le", "les",
-            # Demonstratives (determiners before a noun — filed pronoun, once)
-            "este", "ese", "aquel", "esta", "esa", "aquella", "esto", "eso",
-            "aquello", "estos", "esos", "aquellos", "estas", "esas",
-            "aquellas",
-            # Relative (unaccented) + interrogative/exclamative (accented)
-            "quien", "quienes", "cual", "cuales", "cuyo", "cuya", "cuyos",
-            "cuyas", "qué", "quién", "quiénes", "cuál", "cuáles", "cuánto",
-            "cuánta", "cuántos", "cuántas", "cuándo", "dónde", "cómo",
-            # Indefinite (algunos/algunas filed as determiners, once)
-            "algo", "alguien", "nadie", "nada", "alguno", "ninguno",
-            # Possessive pronouns (complete paradigms)
-            "mío", "mía", "míos", "mías", "tuyo", "tuya", "tuyos", "tuyas",
-            "suyo", "suya", "suyos", "suyas",
-        ),
-        "determiner": (
-            "mi", "tu", "su", "nuestro", "nuestra", "vuestro", "vuestra",
-            "mis", "tus", "sus", "nuestros", "nuestras", "vuestros",
-            "vuestras", "ningún", "ninguna", "algún", "alguna", "algunos",
-            "algunas", "todo", "toda", "todos", "todas", "otro", "otra",
-            "otros", "otras", "mismo", "misma", "mismos", "mismas", "cada",
-            "cierto", "cierta", "ciertos", "ciertas", "tal", "tales",
-            "sendos", "sendas", "ambos", "ambas", "cualquier", "cualquiera",
-            "cualesquiera",
-        ),
-        # Removed: antes/después/así (adverbs), sea (verb form of ser).
-        "conjunction": (
-            "y", "e", "o", "u", "pero", "mas", "aunque", "porque",
-            "como", "cuando", "donde", "si", "mientras", "sino", "ni",
-            "que", "luego", "conque",
-        ),
-        # Lexicalized interjections (incl. imperative conversions like
-        # mira/oye/vamos, dictionary interjections); silencio is a noun.
-        "interjection": (
-            "hola", "gracias", "perdón", "vaya", "vale", "claro", "anda",
-            "mira", "oye", "ay", "eh", "oh", "uf", "vamos", "bravo",
-            "socorro", "bueno",
-        ),
-        "numeral": (
-            "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis",
-            "siete", "ocho", "nueve", "diez", "once", "doce", "trece",
-            "catorce", "quince", "dieciséis", "diecisiete", "dieciocho",
-            "diecinueve", "veinte", "veintiuno", "veintidós", "veintitrés",
-            "veinticuatro", "veinticinco", "veintiséis", "veintisiete",
-            "veintiocho", "veintinueve", "treinta", "cuarenta", "cincuenta",
-            "sesenta", "setenta", "ochenta", "noventa", "cien",
-            "doscientos", "doscientas", "trescientos", "trescientas",
-            "cuatrocientos", "cuatrocientas", "quinientos", "quinientas",
-            "seiscientos", "seiscientas", "setecientos", "setecientas",
-            "ochocientos", "ochocientas", "novecientos", "novecientas",
-            "mil", "millón",
-            # Ordinals, masculine singular entry (fem./pl. are WordForms)
-            "primero", "segundo", "tercero", "cuarto", "quinto", "sexto",
-            "séptimo", "octavo", "noveno", "décimo",
-        ),
-        # Exhaustive Spanish contractions (plan §11.3B). ciento/millones
-        # are forms of cien/millón, not separate entries.
-        "composite": ("del", "al"),
-        # No proper_noun seed: names are an open set, stub-class only
-        # (graphs/category_table_config.py) — never an inventory.
-        # Discourse/focus particles only; plain adverbs (también, tampoco,
-        # solo, solamente, apenas, incluso, bien, aún — and todavía, whose
-        # lesson uses are purely temporal "still/yet") belong to the full
-        # (adverb) pipeline, not this light inventory. pues is dual in
-        # Spanish grammar (ilative conjunction / discourse particle);
-        # filed particle for its modern discourse use.
-        "particle": ("pues", "ya"),
-    },
-}
-LIGHT_CATEGORY_SLUGS = (
-    "article",
-    "preposition",
-    "pronoun",
-    "determiner",
-    "conjunction",
-    "interjection",
-    "numeral",
-    "composite",
-    "particle",
-)
-
 
 def _tokens(text: str) -> list[str]:
     return _TOKEN_RE.findall((text or "").casefold())
@@ -332,8 +227,10 @@ def collect_candidates(
         word_category_id=category.id,
         commit=commit,
     )
-    language = db.get(Language, language_id)
-    seed_words = SEED_INVENTORIES.get(language.code if language else "", {}).get(category_slug, ())
+    from services.language_profiles import get_profile
+
+    profile = get_profile(db, language_id)
+    seed_words = profile.seed_inventories.get(category_slug, ())
     seed_set = set(seed_words)
 
     def normalize(token: str) -> str:
@@ -442,6 +339,8 @@ def inventory_gate(db: Session) -> dict:
     can never satisfy it.
     """
     from crud.closed_class_inventories import list_inventories
+    from models.language_pairs import LanguagePair
+    from services.language_profiles import get_profile
 
     rows = list_inventories(db)
     by_pair: dict[tuple, list[dict]] = {}
@@ -449,8 +348,17 @@ def inventory_gate(db: Session) -> dict:
         inv = row["inventory"]
         by_pair.setdefault((inv.language_id, inv.native_language_id), []).append(row)
 
-    best = None  # (closed_count, pair_label, missing, pending_approved)
-    for (language_id, native_language_id), pair_rows in by_pair.items():
+    best = None  # (closed_count, pair_label, missing, pending_approved, required_count)
+    pair_keys = {
+        (pair.target_language_id, pair.native_language_id)
+        for pair in db.query(LanguagePair).all()
+    }
+    # Inventory rows are themselves pair-scoped and remain usable in legacy
+    # installations where language-pair records were not backfilled.
+    pair_keys.update(by_pair)
+    for language_id, native_language_id in pair_keys:
+        pair_rows = by_pair.get((language_id, native_language_id), [])
+        required_categories = get_profile(db, language_id).light_categories
         closed_slugs = {
             r["category_slug"] for r in pair_rows if r["inventory"].status == "closed"
         }
@@ -463,8 +371,9 @@ def inventory_gate(db: Session) -> dict:
         candidate = (
             len(closed_slugs),
             label,
-            [s for s in LIGHT_CATEGORY_SLUGS if s not in closed_slugs],
+            [s for s in required_categories if s not in closed_slugs],
             pending,
+            len(required_categories),
         )
         if best is None or candidate[0] > best[0]:
             best = candidate
@@ -475,14 +384,11 @@ def inventory_gate(db: Session) -> dict:
             "closed_inventories": 0,
             "categories_closed": 0,
             "pending_approved": 0,
-            "missing_categories": list(LIGHT_CATEGORY_SLUGS),
-            "blocking_reason": (
-                "no closed inventory yet — work each category in turn: "
-                f"collect, approve, run the light pipeline, mark closed (0 of {len(LIGHT_CATEGORY_SLUGS)} categories closed)"
-            ),
+            "missing_categories": [],
+            "blocking_reason": "no closed inventory or language pair is configured yet",
         }
 
-    closed_count, pair_label, missing, pending = best
+    closed_count, pair_label, missing, pending, required_count = best
     satisfied = not missing and pending == 0
     if satisfied:
         reason = None
@@ -490,7 +396,7 @@ def inventory_gate(db: Session) -> dict:
         reason = f"{pending} approved item(s) not yet imported"
     else:
         reason = (
-            f"{closed_count} of {len(LIGHT_CATEGORY_SLUGS)} categories closed for {pair_label} "
+            f"{closed_count} of {required_count} categories closed for {pair_label} "
             f"(still open: {', '.join(missing)})"
         )
     return {

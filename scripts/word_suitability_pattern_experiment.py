@@ -1,4 +1,6 @@
-"""Pattern-suitability experiment: what information does Jev need?
+"""Spanish-only pattern-suitability experiment: what information does Jev need?
+
+This experiment uses es→en examples and is not a cross-language calibration set.
 
 Real pipeline candidates (word x rule blueprint x step, from the dev DB)
 with grammar-known expected bands, focused on the failure found live

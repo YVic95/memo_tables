@@ -34,6 +34,7 @@ from graphs.exercise_template_models import (
 )
 from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
 from models.grammar_rules import GrammarRule
+from services.language_profiles import get_profile, validate_blueprint_profile_parts
 from routers.auth import require_admin
 from routers.video_lessons import _fetch_storage_object, _storage_client
 from services.exercise_templates import (
@@ -45,6 +46,7 @@ from services.exercise_templates import (
     list_rules,
     list_word_types,
     related_accepted_template_context,
+    validate_blueprint_component_rules,
 )
 
 
@@ -347,6 +349,8 @@ def generate_blueprint(
     context = get_rule_context(db, rule_id)
     context["accepted_exercise_templates"] = accepted_template_context(db, rule_id)
     context["related_accepted_exercise_templates"] = related_accepted_template_context(db, rule_id)
+    rule_row = db.get(GrammarRule, rule_id)
+    profile = get_profile(db, rule_row.language_id) if rule_row else None
     # Deterministic path: a saved completed grid (table/wordTransformation/
     # sentenceTransformation) already contains every correct form, so the
     # variantSelection/wordTransformation cells and their options are derived
@@ -372,6 +376,9 @@ def generate_blueprint(
                     "image_assets": [],
                 })
                 blueprint.validate_generated_example()
+                validate_blueprint_component_rules(db, rule_id, blueprint)
+                if profile is not None:
+                    validate_blueprint_profile_parts(blueprint, profile)
                 return {
                     "assistant_message": "Made from the saved grid for this rule. Each cell keeps its person and verb, and the choices come from the other cells in the same column.",
                     "blueprint": blueprint.model_dump(mode="json"),
@@ -407,6 +414,9 @@ def generate_blueprint(
         blueprint.priority = body.candidate.priority
         blueprint.word_types = list(dict.fromkeys(body.candidate.word_types))
         blueprint.word_subtypes = list(dict.fromkeys(body.candidate.word_subtypes or []))
+        if profile is not None:
+            validate_blueprint_profile_parts(blueprint, profile)
+        validate_blueprint_component_rules(db, rule_id, blueprint)
     except (ValidationError, ValueError) as validation_error:
         try:
             shape_issue = None
@@ -435,6 +445,9 @@ def generate_blueprint(
             blueprint.priority = body.candidate.priority
             blueprint.word_types = list(dict.fromkeys(body.candidate.word_types))
             blueprint.word_subtypes = list(dict.fromkeys(body.candidate.word_subtypes or []))
+            if profile is not None:
+                validate_blueprint_profile_parts(blueprint, profile)
+            validate_blueprint_component_rules(db, rule_id, blueprint)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Exercise blueprint generation failed validation: {exc}") from exc
     return {
@@ -456,6 +469,21 @@ def save_blueprint(
         raise HTTPException(status_code=404, detail="Grammar rule not found")
     if body.blueprint.kind != kind:
         raise HTTPException(status_code=422, detail="Blueprint kind does not match the route")
+    profile = get_profile(db, rule.language_id)
+    try:
+        validate_blueprint_profile_parts(body.blueprint, profile)
+        validate_blueprint_component_rules(db, rule_id, body.blueprint)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    for category_slug in body.blueprint.word_types:
+        allowed = profile.word_subtypes.get(category_slug)
+        if allowed is not None:
+            invalid = set(body.blueprint.word_subtypes) - set(allowed)
+            if invalid:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Unsupported {category_slug} subtype(s) for this language: {', '.join(sorted(invalid))}",
+                )
     saved = _current_template(db, rule_id, lock=True)
     _check_version(saved, body.expected_version)
     document = _document(saved, rule.name)

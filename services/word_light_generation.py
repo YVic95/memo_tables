@@ -27,7 +27,7 @@ class LightFormsResult(BaseModel):
 class CliticByLabelEntry(BaseModel):
     label: str
     clitic: str = Field(
-        description="Separate clitic token (single token, no spaces) used with finite stem forms for this paradigm row label."
+        description="A single attached or dependent token associated with this paradigm row label, when the language uses one."
     )
 
 
@@ -36,13 +36,13 @@ class LexemeDecompositionResult(BaseModel):
         description="Dictionary lemma of the main lexeme with any fused clitic/particle removed (the word itself when not composite)."
     )
     is_composite: bool = Field(
-        description="True when the word fuses several words (e.g. a reflexive verb lemma = stem verb + pronoun clitic)."
+        description="True when the dictionary form combines a lexical stem with another productive component that the blueprint treats separately."
     )
     # List of entries, not a free-form dict: some providers reject schemas
     # whose object properties lack additionalProperties=false.
     clitic_entries: list[CliticByLabelEntry] = Field(
         default_factory=list,
-        description="For composite words: one entry per given paradigm row label with its clitic token. Empty when not composite.",
+        description="Optional per-row attached-token mapping when required by the language and blueprint. Empty otherwise.",
     )
 
 
@@ -56,15 +56,14 @@ def make_generative_decomposition_fn(*, target_language_name: str, model=None):
         labels_text = ", ".join(row_labels) if row_labels else "(none given)"
         prompt = (
             f"Analyze the {target_language_name} dictionary word '{word_text}'. "
-            "Some lemmas fuse several words into one written form (for example a "
-            "reflexive verb lemma may contain a pronoun clitic fused to the stem "
-            "verb's infinitive). If '{word_text}' is such a composite, return: "
-            "stem_word = the main lexeme's dictionary lemma without the fused "
-            "part, is_composite = true, and clitic_by_label mapping each of these "
-            f"paradigm row labels to the separate clitic token used with finite "
-            f"forms of the stem for that label: {labels_text}. Each clitic value "
-            "must be a single token (no spaces). If the word is a single lexeme, "
-            "return stem_word = the word itself, is_composite = false, clitic_by_label empty."
+            "Use the supplied blueprint structure and the language's morphology; "
+            "do not assume that another language's attachment or word order applies. "
+            "If the blueprint requires a productive component to be modeled separately, "
+            "return the dictionary lemma of the lexical stem, mark it composite, and "
+            "provide a per-label attached-token mapping only when the language requires it. "
+            f"Paradigm row labels: {labels_text}. Each mapped token must be one token. "
+            "If the word is a single lexeme for this blueprint, return the original "
+            "word as stem_word, is_composite=false, and an empty mapping."
         )
         try:
             result = chain.invoke(prompt)

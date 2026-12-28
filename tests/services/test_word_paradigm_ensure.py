@@ -55,43 +55,47 @@ def test_ensure_passes_rule_context_to_generator(
     assert captured["rows"][0]["rule"] == grammar_rule.name
 
 
-def test_clitic_for_label_matches_label_variants():
+def test_clitic_for_label_matches_configured_label_variants(db_session, language_es):
     """Agent keys may use a shorter label form ('Ellos') than a rule's row
     ('ellos/ellas/ustedes') — lookup must match by segment, not exact key."""
     from services.word_paradigm_ensure import clitic_for_label
 
+    from services.language_profiles import get_profile
+    profile = get_profile(db_session, language_es.id)
     decomp = {"clitic_by_label": {"yo": "me", "ellos": "se", "él/ella": "se"}}
-    assert clitic_for_label(decomp, "ellos/ellas/ustedes") == "se"
-    assert clitic_for_label(decomp, "Yo") == "me"
-    assert clitic_for_label(decomp, "Él/Ella/Usted") == "se"
-    assert clitic_for_label(decomp, "Vosotros") is None
-    assert clitic_for_label(None, "Yo") is None
+    assert clitic_for_label(decomp, "ellos/ellas/ustedes", profile) == "se"
+    assert clitic_for_label(decomp, "Yo", profile) == "me"
+    assert clitic_for_label(decomp, "Él/Ella/Usted", profile) == "se"
+    assert clitic_for_label(decomp, "Vosotros", profile) is None
+    assert clitic_for_label(None, "Yo", profile) is None
     # Standalone formal rows (negative-usted rules) resolve to the
     # él/ella and ellos groups; stored keys are canonicalized too, so
     # decompositions persisted under the old 'él/ella' key still match.
-    assert clitic_for_label(decomp, "Usted") == "se"
-    assert clitic_for_label(decomp, "Ustedes") == "se"
-    assert clitic_for_label(decomp, "Él") == "se"
-    assert clitic_for_label(decomp, "Ella") == "se"
-    assert clitic_for_label(decomp, "Ellas") == "se"
+    assert clitic_for_label(decomp, "Usted", profile) == "se"
+    assert clitic_for_label(decomp, "Ustedes", profile) == "se"
+    assert clitic_for_label(decomp, "Él", profile) == "se"
+    assert clitic_for_label(decomp, "Ella", profile) == "se"
+    assert clitic_for_label(decomp, "Ellas", profile) == "se"
 
 
-def test_person_key_segment_variants():
+def test_person_key_segment_variants_from_profile(db_session, language_es):
     """Segment-aware canonicalization: gendered-pair and formal-address
     variants of the same person group share one key (levantarse writer
     skipped exercises whose stem rule wrote 'nosotros' where the compound
     rule wrote 'nosotros/nosotras')."""
     from services.word_paradigm_ensure import person_key
 
-    assert person_key("nosotros/nosotras") == person_key("Nosotros") == "nosotros"
-    assert person_key("vosotros/vosotras") == person_key("Vosotros") == "vosotros"
-    assert person_key("Él/Ella/Usted") == person_key("él/ella") == person_key("Usted") == "él"
-    assert person_key("ellos/ellas/ustedes") == person_key("Ellos") == person_key("Ustedes") == "ellos"
-    assert person_key("Yo, no") == "yo"
-    assert person_key("Tú") == "tú"
+    from services.language_profiles import get_profile
+    profile = get_profile(db_session, language_es.id)
+    assert person_key("nosotros/nosotras", profile) == person_key("Nosotros", profile) == "nosotros"
+    assert person_key("vosotros/vosotras", profile) == person_key("Vosotros", profile) == "vosotros"
+    assert person_key("Él/Ella/Usted", profile) == person_key("él/ella", profile) == person_key("Usted", profile) == "él"
+    assert person_key("ellos/ellas/ustedes", profile) == person_key("Ellos", profile) == person_key("Ustedes", profile) == "ellos"
+    assert person_key("Yo, no", profile) == "yo"
+    assert person_key("Tú", profile) == "tú"
     # Distinct groups stay distinct.
-    assert person_key("Usted") != person_key("Ustedes")
-    assert person_key("Nosotros") != person_key("Vosotros")
+    assert person_key("Usted", profile) != person_key("Ustedes", profile)
+    assert person_key("Nosotros", profile) != person_key("Vosotros", profile)
 
 
 def test_decomposition_fn_converts_entry_list_to_mapping():
@@ -452,7 +456,7 @@ def test_ensure_multiword_rule_ensures_prerequisites(
                     {"slots": [
                         {"kind": "wordTransformation", "parts": [
                             {"mode": "transformation", "role": "verb", "index": 0,
-                             "value": "he", "baseWord": "haber"}], "value": "he"},
+                             "value": "he", "baseWord": "haber", "sourceRuleId": str(aux_rule.id)}], "value": "he"},
                         {"kind": "wordTransformation", "parts": [
                             {"mode": "transformation", "role": "participle", "index": 0,
                              "value": "corrido", "baseWord": "correr"}], "value": "corrido"},
@@ -538,8 +542,8 @@ def test_find_aux_rule_matches_tense(
     compound_present = _rule("Formation of pretérito perfecto with haber + participle", labels)
     compound_imperfect = _rule("Formation of the pretérito pluscuamperfecto", labels)
 
-    assert _find_aux_rule(db_session, "haber", compound_present).id == present_aux.id
-    assert _find_aux_rule(db_session, "haber", compound_imperfect).id == imperfect.id
+    assert _find_aux_rule(db_session, "haber", compound_present) is None
+    assert _find_aux_rule(db_session, "haber", compound_imperfect, str(imperfect.id)).id == imperfect.id
 
 
 def test_eligible_words_assemble_multiword_forms_for_display_only(
@@ -584,7 +588,7 @@ def test_eligible_words_assemble_multiword_forms_for_display_only(
                     {"slots": [
                         {"kind": "wordTransformation", "parts": [
                             {"mode": "transformation", "role": "verb", "index": 0,
-                             "value": "he", "baseWord": "haber"}], "value": "he"},
+                             "value": "he", "baseWord": "haber", "sourceRuleId": str(aux_rule.id)}], "value": "he"},
                         {"kind": "wordTransformation", "parts": [
                             {"mode": "transformation", "role": "participle", "index": 0,
                              "value": "corrido", "baseWord": "correr"}], "value": "corrido"},
@@ -634,7 +638,7 @@ def test_eligible_words_assemble_multiword_forms_for_display_only(
     ).count() == 0
 
 
-def test_negative_command_ensures_subjunctive_prerequisite_and_assembles(
+def test_unmodeled_negative_command_stays_blocked_without_name_inference(
     db_session, language_es, word_category, grammar_rule
 ):
     """Negative commands ('no corras') assemble as literal 'no' +
@@ -695,8 +699,8 @@ def test_negative_command_ensures_subjunctive_prerequisite_and_assembles(
     )
     (entry,) = report["rules"]
     assert entry["status"] == "blocked_multiword"
-    assert entry["prerequisites"]["command_form"]["rule_name"] == subj_rule.name
-    assert entry["prerequisites"]["command_form"]["forms_created"] == 2
+    assert entry["prerequisites"].get("command_form") is None
+    assert "auxiliary" in entry["prerequisites"]
 
     db_session.add(WordTask(
         base_word_id=word.id, trigger="manual_form", depth=1, status="partial",
@@ -707,14 +711,7 @@ def test_negative_command_ensures_subjunctive_prerequisite_and_assembles(
     ))
     db_session.commit()
     (word_entry,) = [w for w in eligible_generation_words(db_session) if w["word_text"] == "correr"]
-    (neg_forms,) = [
-        g for g in word_entry["generated_forms"]
-        if g["grammar_rule_id"] == str(neg_rule.id)
-    ]
-    assert neg_forms["forms"] == [
-        {"label": "Tú", "form": "no corras"},
-        {"label": "Vosotros", "form": "no corráis"},
-    ]
+    assert not any(g["grammar_rule_id"] == str(neg_rule.id) for g in word_entry["generated_forms"])
 
 
 def test_reflexive_word_decomposed_by_agent_into_stem_and_clitic(
@@ -830,14 +827,15 @@ def test_reflexive_word_decomposed_by_agent_into_stem_and_clitic(
         )
     }
     assert set(stem_forms.values()) == {"levanto", "levantas"}
-    # Storage contract: composite word itself stores NO glued forms for
-    # simple rules (decomposition pre-pass routes generation to the stem).
+    # A whole-token blueprint stays whole-token; stem decomposition is used
+    # only when the blueprint explicitly declares a separate pronoun part.
     composite_assignment = db_session.query(WordRuleAssignment).filter_by(
         base_word_id=word.id, grammar_rule_id=present_rule.id
     ).one()
-    assert db_session.query(WordForm).filter_by(
+    composite_forms = db_session.query(WordForm).filter_by(
         word_rule_assignment_id=composite_assignment.id
-    ).count() == 0
+    )
+    assert composite_forms.count() == 2
 
     db_session.add(WordTask(
         base_word_id=word.id, trigger="manual_form", depth=1, status="partial",
@@ -849,12 +847,14 @@ def test_reflexive_word_decomposed_by_agent_into_stem_and_clitic(
     db_session.commit()
     (entry_word,) = [w for w in eligible_generation_words(db_session) if w["word_text"] == "levantarse"]
     by_rule = {g["grammar_rule_id"]: g["forms"] for g in entry_word["generated_forms"]}
-    expected = [
+    assert by_rule[str(present_rule.id)] == [
+        {"label": "Yo", "form": "melevanto"},
+        {"label": "Tú", "form": "televantas"},
+    ]
+    assert by_rule[str(refl_rule.id)] == [
         {"label": "Yo", "form": "me levanto"},
         {"label": "Tú", "form": "te levantas"},
     ]
-    assert by_rule[str(present_rule.id)] == expected
-    assert by_rule[str(refl_rule.id)] == expected
 
 
 def test_ensure_rule_filter_pilots_single_rule(

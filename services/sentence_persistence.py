@@ -25,7 +25,6 @@ from crud.table_data import get_or_create_base_word, get_or_create_word_rule_ass
 from crud.word_tasks import get_or_create_task
 from models.base_words import BaseWord
 from models.grammar_rules import GrammarRule
-from models.language import Language
 from models.sentence_segments import SentenceSegment
 from models.sentences import Sentence
 from models.word_categories import WordCategory
@@ -39,13 +38,10 @@ def _light_seed_category_slug(db: Session, language_id: uuid.UUID, lemma: str) -
     languages/categories without a seed inventory never match, and the
     category row must exist in the DB."""
     from graphs.category_table_config import is_light_class_slug
-    from services.closed_class_inventories import SEED_INVENTORIES
+    from services.language_profiles import get_profile
 
-    language = db.get(Language, language_id)
-    if language is None:
-        return None, None
     folded = lemma.casefold()
-    for slug, tokens in SEED_INVENTORIES.get(language.code, {}).items():
+    for slug, tokens in get_profile(db, language_id).seed_inventories.items():
         if folded not in tokens or not is_light_class_slug(slug):
             continue
         category = db.query(WordCategory).filter_by(slug=slug).first()

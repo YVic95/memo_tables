@@ -21,6 +21,7 @@ def make_generative_lemmatizer(
     target_language_name: str,
     target_language_code: str | None = None,
     context_sentence: str | None = None,
+    lemma_form_note: str | None = None,
     model=None,
 ):
     """Build the `lemmatize(text) -> lemma|None` callable for resolve_typed_word.
@@ -33,11 +34,11 @@ def make_generative_lemmatizer(
 
     def lemmatize(text: str) -> str | None:
         context_line = f"\nContext sentence: {context_sentence}" if context_sentence else ""
+        note = f" Language-specific dictionary convention: {lemma_form_note}" if lemma_form_note else ""
         prompt = (
             f"A learner typed the {language_label} word form below into a vocabulary form. "
-            f"Return its dictionary-form lemma (the form dictionaries list): e.g. an inflected "
-            f"verb form returns the infinitive, an inflected noun/adjective returns the "
-            f"singular masculine/base form, a contractible form returns its base form. "
+            f"Return its dictionary-form lemma (the form dictionaries list). "
+            f"For inflected forms, follow the standard dictionary convention for {language_label}.{note} "
             f"If the typed form already is the lemma, return it unchanged and set "
             f"already_lemma=true.{context_line}\n\nTyped form: {text}"
         )
