@@ -44,6 +44,7 @@ from models.sentence_segments import SentenceSegment
 from models.sentence_segment_translations import SentenceSegmentTranslation
 from models.sentence_wrong_variants import SentenceWrongVariant
 from models.waiting_list_entries import WaitingListEntry
+from models.waiting_list_rate_limit_counters import WaitingListRateLimitCounter
 from models.word_tasks import WordTask
 from models.word_ingestion_decisions import WordIngestionDecision
 from models.word_ingestion_sequence_steps import WordIngestionSequenceStep
