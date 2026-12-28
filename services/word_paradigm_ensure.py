@@ -1042,7 +1042,12 @@ def _ensure_multiword_prerequisites(db, word, rule, forms_generator, decompose_f
         p["base_word"].lower()
         for p in templates
         if p.get("base_word") and (
-            p.get("source_rule_id") or p["base_word"].casefold() in profile.auxiliary_words
+            # Profile-listed auxiliaries are always aux parts. A
+            # sourceRuleId alone only marks an aux part when the part is
+            # not a verb/form part: those are the target word's own part
+            # (their base word may be a blueprint example lexeme).
+            p["base_word"].casefold() in profile.auxiliary_words
+            or (p.get("source_rule_id") and p.get("role") not in ("verb", "form"))
         )
         and p["base_word"].lower() != word.text.lower()
     })
@@ -1087,7 +1092,17 @@ def _ensure_multiword_prerequisites(db, word, rule, forms_generator, decompose_f
     own_rule_ids = {
         str(p["source_rule_id"])
         for p in templates
-        if p.get("source_rule_id") and (p.get("base_word") or "").casefold() == word.text.casefold()
+        if p.get("source_rule_id") and (
+            # The part is this word itself, ...
+            (p.get("base_word") or "").casefold() == word.text.casefold()
+            # ... or a verb/form part whose base word is the blueprint's
+            # example lexeme (resolved to this word's own form by the
+            # writer): its source rule is this word's prerequisite too.
+            or (
+                p.get("role") in ("verb", "form")
+                and (p.get("base_word") or "").casefold() not in profile.auxiliary_words
+            )
+        )
     }
     for own_rule_id in sorted(own_rule_ids):
         try:

@@ -649,8 +649,11 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     "_form": token_form, "_word": token_word,
                 })
             elif (
-                template.get("source_rule_id")
-                or base_text in get_profile(db, word.language_id).auxiliary_words
+                base_text in get_profile(db, word.language_id).auxiliary_words
+                or (
+                    template.get("source_rule_id")
+                    and role not in ("verb", "form")
+                )
             ) and base_text != word.text.lower():
                 if not template.get("source_rule_id"):
                     raise ValueError(
@@ -680,7 +683,20 @@ def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row
                     "word_form_id": str(form.id), "base_word_id": str(aux_word.id),
                     "_form": form, "_word": aux_word,
                 })
-            elif template.get("source_rule_id") and base_text == word.text.lower():
+            elif template.get("source_rule_id") and (
+                # The part's base word is this word itself, ...
+                base_text == word.text.lower()
+                # ... or the blueprint's example lexeme (base_word of the
+                # authored example, not this word): a verb/form part with
+                # an explicit source rule resolves the target word's own
+                # form under that rule. Auxiliary bases stay in the
+                # branch above.
+                or (
+                    role in ("verb", "form")
+                    and base_text not in get_profile(db, word.language_id).auxiliary_words
+                    and not composite
+                )
+            ):
                 try:
                     source_rule_id = uuid.UUID(str(template["source_rule_id"]))
                 except (ValueError, TypeError):

@@ -1521,6 +1521,43 @@ def test_write_negative_command_uses_explicit_source_rule_and_literal_parts(
     ) == ["no corras", "no corráis"]
 
 
+def test_write_negative_command_resolves_example_lexeme_part_to_target_word(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """A verb part whose baseWord is the blueprint's example lexeme (not
+    the target word) resolves the target word's own form under the
+    part's explicit source rule — never the example word's form."""
+    import json as _json
+    import uuid as _uuid
+
+    from models.exercise_table_cells import ExerciseTableCell
+    from models.exercises import Exercise
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from services.exercise_writer import write_table_exercise
+
+    env = _neg_cmd_env(db_session, language_es, language_en, word_category, grammar_rule)
+    template_row = (
+        db_session.query(GrammarRuleExerciseTemplate)
+        .filter_by(grammar_rule_id=env["neg_rule"].id)
+        .one()
+    )
+    template = _json.loads(_json.dumps(template_row.template))
+    parts = template["exercise_blueprints"][0]["example"]["table"]["cells"][0][0]["slots"][0]["parts"]
+    parts[1]["baseWord"] = "hablar"  # example lexeme, not the target word
+    template_row.template = template
+    db_session.commit()
+
+    result = write_table_exercise(
+        db_session, env["correr"], env["neg_rule"],
+        blueprint_index=0, step_id=env["step"].id,
+    )
+    assert result["created"] is True
+    exercise = db_session.get(Exercise, _uuid.UUID(result["exercise_id"]))
+    assert sorted(
+        cell.value for cell in db_session.query(ExerciseTableCell).filter_by(exercise_id=exercise.id)
+    ) == ["no corras", "no corráis"]
+
+
 def test_write_reflexive_pronoun_rule_is_blocked_not_wrong(
     db_session, language_es, language_en, word_category, grammar_rule
 ):
