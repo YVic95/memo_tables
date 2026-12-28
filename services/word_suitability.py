@@ -186,6 +186,7 @@ def _collect_inputs(
     candidates: list[dict] = []
     excluded_unclassified: list[dict] = []
     excluded_pattern: list[dict] = []
+    excluded_blueprint: list[dict] = []
     blocked_no_step: list[dict] = []
     rules_without_template: list[dict] = []
 
@@ -210,6 +211,16 @@ def _collect_inputs(
                 excluded_unclassified.append({**entry, "reason": "empty word_types (not yet classified)"})
                 continue
             if word_category_slug not in word_types:
+                continue
+            if blueprint.get("exclude_from_suitability") is True:
+                # Template-data opt-out (generic metadata, no rule-name
+                # matching): this blueprint triple is never offered to the
+                # decider. Used for blueprints whose generated exercises
+                # are known-defective at the template level.
+                excluded_blueprint.append({
+                    **entry,
+                    "reason": "blueprint marked exclude_from_suitability in template data",
+                })
                 continue
             subtypes = blueprint.get("word_subtypes") or []
             if subtypes and word_tags is not None and not (set(subtypes) & set(word_tags)):
@@ -251,6 +262,7 @@ def _collect_inputs(
         "candidates": candidates,
         "excluded_unclassified": excluded_unclassified,
         "excluded_pattern": excluded_pattern,
+        "excluded_blueprint": excluded_blueprint,
         "blocked_no_step": blocked_no_step,
         "rules_without_template": rules_without_template,
     }
@@ -456,6 +468,7 @@ def iter_suitability_batches(
         "candidates": report_candidates,
         "excluded_unclassified": inputs["excluded_unclassified"],
         "excluded_pattern": inputs["excluded_pattern"],
+        "excluded_blueprint": inputs["excluded_blueprint"],
         "blocked_no_step": inputs["blocked_no_step"],
         "rules_considered": len(inputs["rules"]),
         "rules_without_template": inputs["rules_without_template"],

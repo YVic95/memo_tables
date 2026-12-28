@@ -93,6 +93,37 @@ class TestClassifyWord:
         )
         assert report["language_check"]["status"] == "native_suspected"
 
+    def test_gloss_guides_category_questions(self, db_session, language_es, language_en, categories):
+        from services.word_classification import classify_word
+
+        seen = {}
+
+        def capturing_decider(state, questions):
+            seen.update(questions)
+            return fake_decider({"is_verb": 0.95, "in_target_language": 0.95})(state, questions)
+
+        classify_word(
+            db_session,
+            "militar",
+            language_id=language_es.id,
+            native_language_id=language_en.id,
+            gloss="to serve in the military (verb)",
+            decider=capturing_decider,
+            log_decisions=False,
+        )
+        assert "specific sense" in seen["is_verb"]["instructions"]
+
+        seen.clear()
+        classify_word(
+            db_session,
+            "mesa",
+            language_id=language_es.id,
+            native_language_id=language_en.id,
+            decider=capturing_decider,
+            log_decisions=False,
+        )
+        assert "specific sense" not in seen["is_noun"]["instructions"]
+
     def test_uncertain_language(self, db_session, language_es, language_en, categories):
         from services.word_classification import classify_word
 

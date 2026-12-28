@@ -156,6 +156,38 @@ class TestSuitabilityReport:
         assert rows[0].grammar_rule_id == grammar_rule.id
         assert rows[0].scenario_step_id is not None
 
+    def test_exclude_from_suitability_blueprint_flag(
+        self, db_session, language_es, word_category, grammar_rule, lesson, noun_template
+    ):
+        from services.word_suitability import build_suitability_report
+
+        _link_step(db_session, grammar_rule, lesson, number=1, category_id=word_category.id)
+        template_row = (
+            db_session.query(GrammarRuleExerciseTemplate)
+            .filter_by(grammar_rule_id=grammar_rule.id)
+            .one()
+        )
+        import copy
+
+        template = copy.deepcopy(template_row.template)
+        template["exercise_blueprints"][0]["exclude_from_suitability"] = True
+        template_row.template = template
+        db_session.commit()
+
+        report = build_suitability_report(
+            db_session,
+            "mesa",
+            word_category_slug="noun",
+            language_id=language_es.id,
+            properties={"has_translation": False},
+            decider=fake_decider({"cand_000": 0.95}),
+        )
+        assert report["candidates"] == []
+        assert len(report["excluded_blueprint"]) == 1
+        assert report["excluded_blueprint"][0]["kind"] == "table"
+        assert report["excluded_blueprint"][0]["blueprint_index"] == 0
+        assert "exclude_from_suitability" in report["excluded_blueprint"][0]["reason"]
+
     def test_rule_without_steps_is_blocked(
         self, db_session, language_es, language_en, word_category, canonical_rule
     ):
