@@ -1276,8 +1276,9 @@ def _ensure_one_rule(db, word, rid, forms_generator, _depth=0, decompose_fn=None
                     )
                     or {}
                 )
-            except Exception:
+            except Exception as exc:
                 generated = {}
+                report["generator_error"] = f"{type(exc).__name__}: {exc}"[:300]
             for row in missing_rows:
                 key = (row.table_no, row.position)
                 if key not in generated:

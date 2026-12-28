@@ -363,6 +363,29 @@ def test_ensure_reports_missing_and_blocked_rules(
     assert report["totals"]["blocked_no_rows"] == 1
 
 
+def test_forms_generator_exception_recorded_in_report(
+    db_session, language_es, word_category, grammar_rule
+):
+    """A raising forms generator must surface in the rule report, not
+    vanish into a bare forms_missing count (live estar diagnostic)."""
+    word = get_or_create_base_word(db_session, "mesa", language_es.id, word_category.id)
+    _rows(db_session, grammar_rule.id, count=2)
+
+    def exploding_generator(word_text, rows):
+        raise RuntimeError("generator boom")
+
+    report = ensure_word_paradigms(
+        db_session, word, [_chosen(grammar_rule.id)], forms_generator=exploding_generator
+    )
+    (rule_report,) = report["rules"]
+    assert rule_report["status"] == "incomplete"
+    assert rule_report["forms_missing"] == 2
+    assert rule_report["forms_created"] == 0
+    assert rule_report["generator_error"] == "RuntimeError: generator boom"
+    assert report["totals"]["incomplete"] == 1
+    assert db_session.query(WordForm).count() == 0
+
+
 def test_ensure_isolates_per_rule_failures(
     db_session, language_es, word_category, grammar_rule, monkeypatch
 ):
