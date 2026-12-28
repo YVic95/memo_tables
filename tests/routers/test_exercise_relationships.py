@@ -201,8 +201,26 @@ def test_relationship_explorer_reads_live_database_records():
         )
         db_session.add(learner)
         db_session.flush()
-        db_session.add(ExerciseAxis(
+        from models.exercise_table_cells import ExerciseTableCell
+        from models.grammar_rule_rows import GrammarRuleRow
+
+        rule_row = GrammarRuleRow(
+            grammar_rule_id=grammar_rule.id, label="plural", table_no=1, position=0,
+        )
+        db_session.add(rule_row)
+        db_session.flush()
+        column_axis = ExerciseAxis(
             exercise_id=learner.id, side="column", position=0, base_word_id=word.id,
+        )
+        row_axis = ExerciseAxis(
+            exercise_id=learner.id, side="row", position=0,
+            grammar_rule_row_id=rule_row.id,
+        )
+        db_session.add_all([column_axis, row_axis])
+        db_session.flush()
+        db_session.add(ExerciseTableCell(
+            exercise_id=learner.id, row_axis_id=row_axis.id,
+            column_axis_id=column_axis.id, value="casas",
         ))
         db_session.commit()
 
@@ -212,6 +230,14 @@ def test_relationship_explorer_reads_live_database_records():
         assert word_detail.status_code == 200
         linked = word_detail.json()["learnerExercises"]
         assert [e["title"] for e in linked] == ["casa table"]
+        # Full inline content: the word page renders every linked
+        # exercise without a per-exercise click.
+        full = word_detail.json()["learnerExerciseDetails"]
+        assert [d["title"] for d in full] == ["casa table"]
+        assert full[0]["kind"] == "table"
+        assert full[0]["cells"][0]["value"] == "casas"
+        assert full[0]["cells"][0]["row_label"] == "plural"
+        assert "words" not in full[0]
 
         exercise_detail = client.get(
             f"/api/admin/exercise-relationships/detail?type=exercise&id={learner.id}"

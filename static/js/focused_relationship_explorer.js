@@ -205,7 +205,15 @@
             ${card("Guidance blueprints on assigned rules", countLabel(guidance.length, "blueprint"), linkList(guidance, "guidance"), true)}
             ${card("Persisted learner exercises referencing this word", countLabel(detail.learnerExercises.length, "exercise"), linkList(detail.learnerExercises, "exercise"), true)}
             ${card("Sentence occurrences", countLabel(detail.sentenceSegments.length, "segment"), sentences, true)}
-        </div>`;
+        </div>
+        ${(detail.learnerExerciseDetails || []).length ? `
+        <section class="word-exercises-full" aria-label="All learner exercises for ${esc(detail.title)}">
+            <div class="word-exercises-full-head">
+                <h3>All learner exercises — full content</h3>
+                <span>${countLabel(detail.learnerExerciseDetails.length, "exercise")} · scroll to browse every one; no need to open them one by one</span>
+            </div>
+            ${detail.learnerExerciseDetails.map(renderWordExerciseFull).join("")}
+        </section>` : ""}`;
     }
 
     function renderRule(detail) {
@@ -243,7 +251,7 @@
         </div>`;
     }
 
-    function renderExercise(detail) {
+    function exerciseCards(detail, { includeWords = true, compact = false } = {}) {
         const cells = detail.cells.map((cell) => {
             const parts = (cell.parts || []).map((part) => `<span class="mini-tag">${esc(part.role)}: ${esc(part.value)}${part.mode ? ` · ${esc(part.mode)}` : ""}${part.options?.length ? ` · options: ${esc(part.options.join(", "))}` : ""}</span>`).join(" ");
             return `<tr><td>${esc(cell.row_label || "")}</td><td>${esc(cell.column_label || "")}</td><td>${esc(cell.value)}</td><td>${esc(cell.translation || "")}</td><td>${parts}${cell.sentence ? `<small>${esc(cell.sentence)}</small>` : ""}</td></tr>`;
@@ -256,16 +264,37 @@
         }).join("");
         const pairs = detail.pairs.map((pair) => `<tr><td>${esc(pair.position + 1)}</td><td>${esc(pair.word_snapshot)}</td><td>${esc(pair.translation_snapshot)}</td></tr>`).join("");
         const table = (heads, body) => body ? `<div class="relation-table-wrap"><table class="relation-table"><thead><tr>${heads.map((head) => `<th>${esc(head)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>` : "";
+        const cards = [];
+        if (includeWords) cards.push(card("Words referenced by this exercise", countLabel((detail.words || []).length, "word"), linkList(detail.words, "word"), true));
+        if (!compact || detail.cells.length) cards.push(card("Stored table cells", countLabel(detail.cells.length, "cell"), table(["Row", "Column", "Value", "Translation", "Parts / sentence"], cells), true));
+        if (!compact || detail.items.length) cards.push(card("Exercise items", countLabel(detail.items.length, "item"), table(["#", "Prompt", "Prompt data", "Response", "Answer/key"], items), true));
+        if (!compact || detail.pairs.length) cards.push(card("Translation pairs", countLabel(detail.pairs.length, "pair"), table(["#", "Word", "Translation"], pairs), true));
+        return `<div class="detail-grid">${cards.join("")}</div>`;
+    }
+
+    function renderExercise(detail) {
         return `${detailHeader("PERSISTED LEARNER EXERCISE", detail.title, `${detail.kind} · ${detail.status}`, [
             [detail.items.length, "items"], [detail.cells.length, "stored cells"], [detail.pairs.length, "pairs"],
         ])}
         <div class="tree-root-context"><span>Owner rule</span>${openLink("rule", detail.ruleId, detail.ruleName)}<span>Lesson step</span><strong>${esc(detail.lessonName)} · ${esc(detail.stepTitle)} (${esc(detail.stepKey)})</strong></div>
-        <div class="detail-grid">
-            ${card("Words referenced by this exercise", countLabel(detail.words.length, "word"), linkList(detail.words, "word"), true)}
-            ${card("Stored table cells", countLabel(detail.cells.length, "cell"), table(["Row", "Column", "Value", "Translation", "Parts / sentence"], cells), true)}
-            ${card("Exercise items", countLabel(detail.items.length, "item"), table(["#", "Prompt", "Prompt data", "Response", "Answer/key"], items), true)}
-            ${card("Translation pairs", countLabel(detail.pairs.length, "pair"), table(["#", "Word", "Translation"], pairs), true)}
-        </div>`;
+        ${exerciseCards(detail)}`;
+    }
+
+    function renderWordExerciseFull(detail) {
+        const meta = [
+            detail.kind, detail.status,
+            `${detail.lessonName || ""} · ${detail.stepTitle || ""} (${detail.stepKey || ""})`,
+        ].filter(Boolean).join(" · ");
+        return `<article class="word-exercise-full" id="word-exercise-${esc(detail.id)}">
+            <header class="word-exercise-head">
+                <div><h3>${esc(detail.title)}</h3><p>${esc(meta)}</p></div>
+                <div class="word-exercise-head-side">
+                    <span>${openLink("rule", detail.ruleId, detail.ruleName)}</span>
+                    <span>${openLink("exercise", detail.id, "Open single view", detail.kind)}</span>
+                </div>
+            </header>
+            ${exerciseCards(detail, { includeWords: false, compact: true })}
+        </article>`;
     }
 
     function detailHeader(kicker, title, description, stats) {

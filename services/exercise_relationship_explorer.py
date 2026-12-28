@@ -450,6 +450,19 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 )
             segments = list(occurrences.values())
         exercise_links = _word_linked_exercises(db, word.id, rule_ids)
+        # Full content of every linked learner exercise, in the same
+        # order, so the word page can render them all inline (scroll)
+        # instead of forcing one click per exercise. The per-exercise
+        # detail view remains available via the pills.
+        exercise_details = []
+        for link in exercise_links:
+            detail = explorer_detail(db, "exercise", link["id"])
+            if detail is not None:
+                # The referenced-words list is redundant on the word page
+                # (this word is the context); drop it to keep the payload
+                # lean.
+                detail.pop("words", None)
+                exercise_details.append(detail)
         guidance = [
             blueprint
             for rule_id in rule_ids
@@ -462,6 +475,7 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
             "translations": translations, "rules": rules, "forms": forms,
             "guidanceBlueprints": guidance,
             "sentenceSegments": segments, "learnerExercises": exercise_links,
+            "learnerExerciseDetails": exercise_details,
             "isStub": is_stub,
             "stubStatus": "pending" if is_stub else None,
             "senseHint": word.sense_hint or "",
