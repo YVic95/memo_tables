@@ -112,6 +112,9 @@ class TestClassifyWord:
             log_decisions=False,
         )
         assert "specific sense" in seen["is_verb"]["instructions"]
+        # The language check gets the same gloss guidance: a lemma spelled
+        # identically in both languages is judged in the given sense.
+        assert "specific sense" in seen["in_target_language"]["instructions"]
 
         seen.clear()
         classify_word(
@@ -123,6 +126,7 @@ class TestClassifyWord:
             log_decisions=False,
         )
         assert "specific sense" not in seen["is_noun"]["instructions"]
+        assert "specific sense" not in seen["in_target_language"]["instructions"]
 
     def test_uncertain_language(self, db_session, language_es, language_en, categories):
         from services.word_classification import classify_word

@@ -686,3 +686,137 @@ No commits made; production changes: `services/word_suitability.py`,
 `services/word_classification.py`, two tests, two one-off scripts, instruction §1/Step F notes,
 this resolution record. Parked words unchanged: `soler` (555), `militar` (738); marker unchanged
 (`causar` 824 next new, 203 pieces-done).
+
+---
+
+## Session 9 evaluation — 2026-12-28 (next fifty verbs; owner-approved agent suitability)
+
+Session log: `2026-12-28-verb-session.md` Session 9. Owner approval recorded there: agent suitability mode (§1 sanctioned exception) approved for this session; classification stayed on the project decider (jev chain, 1 batched call/verb). Started at `causar` (824), skipping parked `soler` (555) and `militar` (738); **50 new pieces-done** through `asistir` (1017), **0 parked** in span. Final DB recompute: **253 pieces-done verbs**, first not-pieces-done in rank order = `soler` (555, parked; skip), then `militar` (738, parked; skip), next new verb `regular` (1018). Marker updated in `ES_FREQUENCY_FILES_GUIDE.md`.
+
+### Verification (§8.1)
+- Sample re-check: `poseer`, `conducir`, `dormir`, `extender`, `asistir` all assess with `missing=[]`, translation present, assignments > 0, forms > 0, open task `partial` (normal). One approved exercise each inspected: poseer "Yo poseí eso ayer." / "Usted poseyó eso ayer."; conducir "Yo conduje a casa ayer."; dormir "Yo estoy durmiendo en casa hoy." / "durmáis en casa." (o->u stem correct); extender "Yo extiendo eso hoy."; asistir "Yo estoy asistiendo a eso hoy."
+- Totals: 50 verbs attempted (50 pieces-done, 0 parked). 4,064 drafts created, **0 flawed exercises deleted**, **4,064 approved**. Per-verb scans (separate command from approval) found 0 flawed/malformed exercises on every verb; post-session DB-wide scan (`scan_all_flawed.py`): **0 flawed exercises remain**.
+- Calibration (agent suitability): 87 pure jev-verdict reference verbs (sessions 1–5 + session 6 first 36; session-6/7/8 agent-verdict verbs and baseline `abrir`/`correr` excluded), reference candidate dumps from Session 7 reused to build `agent_table9.json`, target candidate sets re-dumped free with dummy decider (`cands9-*.json`; REG sets 148 after the `hubiera` exclusion). Groups: REG 45, REGPART 1 (`escribir`), OUE 4, OUEPART 1 (`volver`), EIE 6, EI 3, EIEEI 1 (`convertir`), IRRYO 6, IRRYO_PRET 4 (`estar,dar,saber,producir`), PONER 2 (`hacer,poner`), TENER 4, CLITIC 1 (`gustar`), CAER 14, ANDAR 7, LEER 2 (`leer,creer`, new — `poseer`'s exact `[irregular_preterite, irregular_participle]` class), DEFECTIVE 0. **Coverage 100% (0 uncovered / 0 paid fallback calls) for all 50 completed verbs** (and the 6 prepared extras), verified offline against dumped candidate sets before running.
+- Timing: Step A ~5–9s/verb (classification only; suitability local; `abandonar` 19.3s on a tier-2 escalation), Step D 0.3–1.8s, Step E **30–98s (avg ~71s; dominates wall time**, mostly stub-classifier decider calls). Gloss retries: `basar`, `extender` (finding 1).
+
+### Findings (one bucket each)
+
+#### 1. prompt — `basar` and `extender` trip `stopped_language`/`native_suspected` on the plain run; gloss retry rescues both — confirmatory, no fix needed
+- Evidence: session log `basar`/`extender` rows. `basar` plain: noun 0.37 / review / margin 0.15, language_check `native_suspected` 0.46, route `stopped_language`; gloss "to base (on) (Spanish verb)" → verb 0.95 confident, language target 0.97. `extender` plain: noun 0.68 / review, `native_suspected` 0.03 (tier-2, confident); gloss "to extend (Spanish verb)" → verb 0.94 confident, target 0.94. Same §3 one-retry rule as sessions 4/7/8 (`meter`, `contener`, `mover`); the Session 8 Resolution prompt guidance ("judge the word as used in that specific sense") is already live and did not prevent the plain-run failures, but the gloss parameter itself rescued both.
+- Proposed fix: none — rule already in instruction; recorded as confirmatory evidence (2/50 verbs this session).
+- Blast radius: docs/evaluation only.
+
+#### 2. code — Session 8 `hubiera` exclusion verified live: 0 flawed exercises this session — confirmatory, no fix needed
+- Evidence: REG candidate sets dropped 149 → 148 and REG accept counts 89 → 88 exactly as predicted (dummy-decider dumps before running, then live Step A bands 88/29/31 on every REG verb); per-verb scans found 0 flawed exercises (vs 42–43 deletions/session in Sessions 6–8); DB-wide post-scan: 0 flawed exercises. Step F scanning was still run on all 50 verbs (mandatory) and found no other systematic flaw.
+- Proposed fix: none — the Session 8 Resolution fix works as designed.
+- Blast radius: none.
+
+#### 3. instruction — intransitive verbs (`resultar`, `durar`, `surgir`) still receive person-subject frames — recorded, no change applied
+- Evidence: session log scans: resultar "Yo he resultado bien hoy.", durar "Yo estoy durando mucho hoy.", surgir "Yo estoy surgiendo aquí hoy." — complements were tailored (bien/mucho/aquí) and the 3sg forms are natural, but the generator's fixed person-frame design (same as the Session 7/8 `ocurrir`/`suceder` precedent) puts person subjects on inherently impersonal/event verbs. No sentence was ungrammatical enough to delete: "resulto bien", "duro mucho" are acceptable Spanish.
+- Proposed fix: **PROPOSED — needs owner review** (optional): an impersonal frame path in the sentence generator for intransitive/impersonal pattern facts (`construction=intransitive/impersonal`), e.g. subject-less or `eso/esto`-subject frames. Not applied: generator-behavior change beyond §8.4 docs scope; current output is acceptable.
+- Blast radius: future intransitive verbs (e.g. `permanecer`, `sonar` extras); cosmetic-naturalness only.
+
+#### 4. profile data — none needed
+- No new profile datum: new pattern classes in this span (-gir/-ger spelling `surjo`/`protejo`, -zco `nazco`/`conduzco`, -j- preterite `conduje`, poseer y-stems `poseyó`/`poseído`, poner-like `propongo/propuesto`, e->ie+e->i `requiero/prefiero`, o->ue+o->u `duermo/durmió`, e->i `repito`, irregular participles `descrito`/`roto`, -car/-gar/-zar spelling changes `lancé`/`otorgué`) were covered by existing verb subtypes/tags (`regular`, `irregular_yo`, `irregular_preterite`, `irregular_participle`, `stem_e_ie`, `stem_e_i`, `stem_o_ue`). New scratch-only frame tokens `bien`/`mucho` needed no profile change.
+
+### Agent errors (not project findings)
+- Session 9 scratch paradigm authoring: first draft of `extender` used the generic first-`e` boot (`iextendo`, same trap as Session 8 `recomendar`); caught by offline expected-forms verification **before any DB write**, fixed in scratch (`extiendo`) and re-verified. Also one typo in the first `conducir` imperfect-subjunctive vosotros form (`condujierais`) was caught/repaired in scratch before the same offline check passed.
+- Two plain Step A parks (`basar`, `extender`) were handled by the documented one-time gloss retry; no probabilities invented, no words parked.
+- The Session 6 `íaís` defect (repaired in DB after Session 8) was not reintroduced: Session 9 `_reg7` endings are correct (`íais`); offline scan asserted no `íaís` form in any of the 56 authored paradigms.
+
+### Not done / parked
+- Parked: none in span. `soler` (555) and `militar` (738) remain parked from Sessions 7/8 and were skipped.
+- Marker: verbs `soler` (555) [PARKED — skip; also `militar` (738) PARKED — skip; next new `regular` (1018)], pieces-done 253; guide updated from DB recompute.
+- No commits made; no production code changed. Scratch scripts in the opencode temp dir only (`pipeline_batch9.py`, `agent_table9.json`, `build_agent_table9.py`, `dump_candidates9.py`, `scan_word9.py`, `delete_word_flawed9.py`, `append_rows9.py`, `special_notes9.json`); edited docs: session log, this evaluation, `ES_FREQUENCY_FILES_GUIDE.md`.
+
+---
+
+## Session 10 evaluation — 2026-12-28 (next fifty verbs; owner-approved agent suitability)
+
+Session log: `2026-12-28-verb-session.md` Session 10. Owner approval recorded there: agent suitability mode (§1 sanctioned exception) approved for this session; classification stayed on the project decider (jev chain, 1 batched call/verb). Started at `regular` (1018), skipping parked `soler` (555) and `militar` (738); **50 new pieces-done** through `practicar` (1256) plus **1 parked** (`defender`, 1104 — processed `practicar`, the next not-pieces-done verb after `introducir`, to reach 50, following the Session 7/8/9 precedent). Final DB recompute: **303 pieces-done verbs**, first not-pieces-done in rank order = `soler` (555, parked; skip), then `militar` (738, parked; skip), then `defender` (1104, parked; skip), next new verb `detener` (1263). Marker updated in `ES_FREQUENCY_FILES_GUIDE.md`.
+
+### Verification (§8.1)
+- Sample re-check: `recoger`, `oír`, `sostener`, `introducir`, `cubrir` all assess with `missing=[]`, translation present, assignments > 0, forms > 0, open task `partial` (normal). Samples inspected: recoger "no recojas eso."; oír "Yo oiría eso mañana." / "oiga eso."; sostener "Yo habría sostenido eso mañana."; introducir "introduzca eso."; cubrir paradigms verified offline (cubierto participle in exercises).
+- Totals: 51 verbs attempted (50 pieces-done, 1 parked). 4,017 drafts created, **0 flawed exercises deleted**, **4,017 approved**. Per-verb scans (separate command from approval) found 0 flawed/malformed exercises on every verb; post-session DB-wide scan (`scan_all_flawed.py`): **0 flawed exercises remain**.
+- Calibration (agent suitability): 87 pure jev-verdict reference verbs (sessions 1–5 + session 6 first 36; session-6/7/8/9 agent-verdict verbs and baseline `abrir`/`correr` excluded), reference candidate dumps from Session 7 reused to build `agent_table10.json`, target candidate sets re-dumped free with dummy decider (`cands10-*.json`; REG sets 148 after the `hubiera` exclusion). Groups: REG 45, REGPART 1 (`escribir`), OUE 4, OUEPART 1 (`volver`), EIE 6, EI 3, EIEEI 1 (`convertir`), IRRYO 6, IRRYO_PRET 4 (`estar,dar,saber,producir`), PONER 2 (`hacer,poner`), TENER 4, CLITIC 1 (`gustar`), CAER 14, ANDAR 7, LEER 2 (`leer,creer`), DEFECTIVE 0. **Coverage 100% (0 uncovered / 0 paid fallback calls) for all 50 completed verbs** (and `defender`'s would-be EIE set), verified offline against dumped candidate sets before running. No new calibration group was needed in this span.
+- Timing: Step A ~5–9s/verb for completed runs (classification only; suitability local; gloss-retry/plain parked runs extra); Step D 0.3–2.0s, Step E **36–111s (avg ~90s; dominates wall time**, mostly stub-classifier decider calls — up from Session 9's ~71s avg). Gloss retries: `regular`, `sonar`, `titular`, `defender` (finding 1).
+
+### Findings (one bucket each)
+
+#### 1. prompt — gloss/context retry rescues 3 of 4 this session; `defender` (1104) stays `stopped_language` after gloss and parks — PROPOSED (needs owner review)
+- Evidence: session log rows. `regular` plain: adjective 0.82/review, `native_suspected` 0.05, route `stopped_language` → gloss "to regulate; to regularize (Spanish verb)" verb 0.95 confident, target 0.90. `sonar` plain: verb 0.13/review/margin 0.10 → gloss "to sound, to ring (Spanish verb)" verb 1.0 confident (one intermediate all-tiers-failed attempt, no writes, retry after 20s). `titular` plain: adjective 0.85/review/margin 0.70 → gloss "to title, to call (Spanish verb)" verb 0.90 confident. `defender` plain: noun 0.83/review, `native_suspected` 0.03, route `stopped_language`; gloss "to defend (Spanish verb)" → verb 0.90 confident, margin 0.87, **but language_check still `native_suspected` 0.12 (not target)** → parked per §3 (English-identical lemma `defender`; no word row created).
+- Proposed fix: owner policy decision — accept park-and-skip-by-log for English-identical verbs the language check rejects even when the glossed category is confident (current behavior, as with `soler`/`militar` parks), or calibrate the language-check prompt/threshold for gloss-supplied contexts. Not applied (prompt/threshold change beyond §8.4 docs scope).
+- Blast radius: classification/language-check prompts affect all words; treat as owner decision.
+
+#### 2. code — `hubiera` exclusion verified again: 0 flawed exercises this session — confirmatory, no fix needed
+- Evidence: REG candidate sets 148 and REG accept 88 exactly as predicted (dummy dumps, then live Step A bands 88/29/31 on every REG verb); per-verb scans found 0 flawed/malformed exercises (vs 42–43 deletions/session in Sessions 6–8); DB-wide post-scan: 0 flawed exercises. Step F scanning was still run on all 50 completed verbs (mandatory) and found no other systematic flaw.
+- Proposed fix: none — the Session 8 Resolution fix works as designed.
+- Blast radius: none.
+
+#### 3. instruction — intransitive verbs (`sonar`, `permanecer`, `caminar`, `consistir`) still receive person-subject frames — recorded, no change applied (carries Session 9 #3)
+- Evidence: session scans: sonar "Yo estoy sonando aquí hoy.", permanecer compounds with person subjects, caminar "Yo estoy caminando a casa hoy.", consistir "Yo estoy consistiendo en eso hoy." — complements were tailored (aquí/a casa/en eso) and no sentence was ungrammatical enough to delete. Same accepted generator design as Sessions 7–9 (`ocurrir`/`suceder`/`resultar`/`durar`/`surgir`).
+- Proposed fix: **PROPOSED — needs owner review** (unchanged): an impersonal frame path in the sentence generator for intransitive/impersonal pattern facts. Not applied (generator-behavior change beyond §8.4 docs scope); current output is acceptable.
+- Blast radius: future intransitive verbs; cosmetic-naturalness only.
+
+#### 4. profile data — none needed
+- No new profile datum: new pattern classes in this span (-zco `permanezco`/`ejerzo`/`pertenezco`/`luzco`, -j- preterite `introduje`, tener-like `sostener`, fully-special `oír` oigo/oyó/oyendo/oído, e->ie+e->i `divertir`, irregular participle `cubierto`, o->ue-only `promover` (`promuevo`) with regular preterite/future/participle, regular-despite-shape `sorprender`, -car/-gar/-zar spelling changes `comuniqué`/`cargué`/`avancé`, g->j `recojo`) were covered by existing verb subtypes/tags (`regular`, `irregular_yo`, `irregular_preterite`, `irregular_participle`, `stem_e_ie`, `stem_e_i`, `stem_o_ue`). `recoger` was tagged `regular` (REG group) per the Session 7/9 `dirigir`/`surgir`/`proteger` precedent (documented in pattern text).
+
+### Agent errors / carried-over data issue (not project findings)
+- Session 10 scratch paradigm authoring caught **three** first-letter-boot traps by offline expected-forms verification **before any DB write**: `promover` generic boot gave `pruemovo` (fixed explicitly to `promuevo`/`promueva`, preterite/future/participle regular), `defender` generic boot gave `diefendo` (fixed explicitly to `defiendo`/`defienda`; the verb then parked at Step A for language-check reasons, paradigms unused), and the session prompt's example `apruevo` for `aprobar` is misspelled — correct forms retain **b**: `apruebo`/`apruebe` (pattern text and verification corrected in scratch; DB exercises show `apruebe eso.`). No wrong forms were stored.
+- Decider all-tiers-failed outages (1.0–1.1s, no writes, statuses recorded as `None`): one intermediate gloss attempt for `sonar` (succeeded after a 20s wait + retry) and two plain attempts for `cubrir` (succeeded after 30s+90s waits, tier-1 confident). Retry-after-wait precedent from Session 4 applied; no words parked for outage. The `None` statuses in the failure trail are a diagnostics gap (cf. Session 5 finding 3b, still PROPOSED).
+- Parked plain runs were handled by the documented one-time gloss retry; no probabilities invented. One park (`defender`).
+- The Session 6 `íaís` defect (repaired in DB after Session 8) was not reintroduced: Session 10 `_reg7` endings are correct (`íais`); offline scan asserted no `íaís` form in any of the 51 authored paradigms.
+
+### Not done / parked
+- Parked: `defender` (1104) — classification confident after gloss but language_check `native_suspected` (finding 1); no word row created. `soler` (555) and `militar` (738) remain parked from Sessions 7/8 and were skipped.
+- Marker: verbs `soler` (555) [PARKED — skip; also `militar` (738) PARKED — skip; also `defender` (1104) PARKED — skip; next new `detener` (1263)], pieces-done 303; guide updated from DB recompute.
+- No commits made; no production code changed. Scratch scripts in the opencode temp dir only (`pipeline_batch10.py`, `agent_table10.json`, `build_agent_table10.py`, `dump_candidates10.py`, `scan_word10.py`, `delete_word_flawed10.py`, `append_rows10.py`, `special_notes10.json`); edited docs: session log, this evaluation, `ES_FREQUENCY_FILES_GUIDE.md`.
+
+### Resolution (2026-12-29, owner request: "apply suggestions")
+
+1. **Prompt calibration (finding 1) — applied, live-verified ineffective for `defender`.**
+   `services/word_classification.py`: the language-check question now receives the same
+   gloss guidance as the category questions (added in the Session 8 resolution): when a
+   gloss/context is supplied, both question families instruct the decider to judge the
+   word in that specific sense/context — a word spelled like a native-language word still
+   belongs to the target language if that is its use in the given context (generic wording,
+   no language-specific content). Test: `test_gloss_guides_category_questions` extended to
+   assert the language question carries the guidance with a gloss and not without.
+   Live check (1 paid batched call, glossed "to defend (Spanish verb)", decisions not logged):
+   `defender` verb 0.93 confident, margin 0.89, but language_check still `native_suspected`
+   0.12 (tier 2) — essentially unchanged from Session 10 (0.90 / 0.12). As with `militar`
+   in Session 8, the hedging lives in the decider's probability calibration for this
+   homonym, not instruction following. A CONFIDENT_AT / language-status threshold change
+   was **not** made (global calibration risk; would need a golden-eval run to justify).
+   `defender` therefore **remains parked** per §3; the prompt guidance is retained as
+   semantically correct for gloss-guided retries generally. Instruction §3 Step A now
+   documents that both question families receive the guidance.
+2. **Impersonal frames (finding 3) — applied as instruction guidance.**
+   `WORD_PIPELINE_AGENT_INSTRUCTION.md` §3 Step E now states: for verbs whose pattern
+   facts carry `construction=intransitive`/`impersonal`, prefer an `eso`/`esto`-subject
+   or subjectless/bare frame with a tailored complement wherever the target form allows;
+   person rows keep person subjects with the tailored complement, and a grammatical
+   sentence is not parked/deleted solely for impersonal naturalness (Sessions 7–10
+   precedent). No production generator code exists for agent frames (they are per-session
+   scratch callables), so the durable fix is the instruction guidance for future sessions.
+3. **Decider failure-trail diagnostics (Session 10 agent-errors note; carries Session 5 #3b) — applied.**
+   `graphs/llm.py`: `DecisionError` now carries additive `model_attempts`, `failures`,
+   and `trail` attributes (defaults empty; existing `status`/`body` readers unaffected).
+   `decide()` populates them on chain exhaustion; `decide_with_escalation()` records
+   `attempts`/`model_attempts`/`failures` on tier-1/tier-2 failure trail entries (mirroring
+   the success entries) and the all-tiers-failed message now formats per-model
+   `model -> status` (or "transport error" when status is None) instead of a bare
+   `None` status — fixing the Session 10 outage-diagnosis gap. Tests:
+   `test_decide_exhausts_chain_on_persistent_429` extended (attempts/failures on the
+   exception) and new `test_escalation_all_tiers_failed_carries_failure_trail`.
+   Not applied: Session 5 #3a (default tier-1 primary from saved-chain head) — the current
+   saved chain head equals the hardcoded default primary, and changing tier-1 selection
+   is a separate behavior change beyond the Session 10 suggestions.
+4. **Hubiera exclusion (finding 2)** — no change (confirmatory).
+
+**Verification:** `uv run pytest -q` — **1065 passed, 8 skipped** (1 new test, 2 extended).
+§9 grep over production `.py` diffs: single hit is the new test's `t["tier"]` dict key
+(English word in a test, false positive of the bare grep). No commits made; production
+changes: `services/word_classification.py`, `graphs/llm.py`, two tests, instruction
+§3 Step A/Step E notes, this resolution record. Parked words unchanged: `soler` (555),
+`militar` (738), `defender` (1104); marker unchanged (`detener` 1263 next new, 303 pieces-done).

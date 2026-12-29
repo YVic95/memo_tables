@@ -51,12 +51,25 @@ def _category_question(category: WordCategory, target_name: str, guided_by_conte
     }
 
 
-def _language_question(target_name: str, native_name: str) -> dict:
+def _language_question(
+    target_name: str, native_name: str, guided_by_context: bool = False
+) -> dict:
+    instructions = (
+        f"Is the word a {target_name} word (as opposed to a {native_name} word)?"
+    )
+    if guided_by_context:
+        # A gloss/context was supplied for a lemma that may be spelled
+        # identically in both languages: judge the word in that specific
+        # sense/context, not by its spelling or most frequent sense.
+        instructions += (
+            " A gloss or context sentence is provided in the state; "
+            "judge the word as used in that specific sense and context"
+            " — a word spelled like a native-language word still belongs"
+            f" to {target_name} if that is its use in the given context."
+        )
     return {
         "type": "noul",
-        "instructions": (
-            f"Is the word a {target_name} word (as opposed to a {native_name} word)?"
-        ),
+        "instructions": instructions,
         "criteria": {
             "true": f"The word belongs to {target_name} vocabulary.",
             "false": f"The word belongs to {native_name} vocabulary, or to neither language.",
@@ -120,7 +133,9 @@ def classify_word(
         f"is_{category.slug}": _category_question(category, target_name, guided_by_context)
         for category in categories
     }
-    questions[LANGUAGE_QUESTION_KEY] = _language_question(target_name, native_name)
+    questions[LANGUAGE_QUESTION_KEY] = _language_question(
+        target_name, native_name, guided_by_context
+    )
 
     result = decider(state, questions)
     answers = result.get("answers") or {}

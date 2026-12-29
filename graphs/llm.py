@@ -108,10 +108,24 @@ def get_saved_decision_settings() -> dict[str, Any]:
 class DecisionError(RuntimeError):
     """A decision call failed in a way retrying (within one call) cannot fix."""
 
-    def __init__(self, message: str, *, status: int | None = None, body: str = ""):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        body: str = "",
+        model_attempts: list[dict[str, Any]] | None = None,
+        failures: list[dict[str, Any]] | None = None,
+        trail: list[dict[str, Any]] | None = None,
+    ):
         super().__init__(message)
         self.status = status
         self.body = body
+        # Per-model diagnostics, mirroring the success path's model_attempts
+        # (additive: older callers that only read status/body are unaffected).
+        self.model_attempts = list(model_attempts or [])
+        self.failures = list(failures or [])
+        self.trail = list(trail or [])
 
 
 def _session_id(config: Any = None) -> str:
@@ -379,6 +393,8 @@ def decide(
         f"All {len(chain)} decision model(s) failed after {rounds} round(s): {summary}",
         status=failures[-1]["status"] if failures else None,
         body="; ".join(f.get("error", "") for f in failures)[-1000:],
+        model_attempts=model_attempts,
+        failures=failures,
     )
 
 
@@ -492,7 +508,10 @@ def decide_with_escalation(
                       "status": "ok", "attempts": tier1["attempts"]})
     except DecisionError as exc:
         trail.append({"tier": 1, "role": "primary", "model": primary,
-                      "status": exc.status, "error": str(exc)})
+                      "status": exc.status, "error": str(exc),
+                      "attempts": len(exc.model_attempts),
+                      "model_attempts": exc.model_attempts,
+                      "failures": exc.failures})
 
     unsettled: list[str] = []
     for key in questions:
@@ -530,7 +549,10 @@ def decide_with_escalation(
                     pending_judge[key] = _annotate_answer(answer2, tier2["requested_model"], 2, confident_at)
         except DecisionError as exc:
             trail.append({"tier": 2, "role": "secondary", "models": secondary_chain,
-                          "status": exc.status, "error": str(exc)})
+                          "status": exc.status, "error": str(exc),
+                          "attempts": len(exc.model_attempts),
+                          "model_attempts": exc.model_attempts,
+                          "failures": exc.failures})
 
     # Tier 3: generative (linguistic) judge for whatever is still unsettled.
     if pending_judge and use_generative_judge:
@@ -574,9 +596,21 @@ def decide_with_escalation(
             final[key] = _annotate_answer(_normalize_decision_answer({"type": "refusal"}), "none", 0, confident_at)
 
     if all(answer.get("probability") is None for answer in final.values()):
+        def _tier_summary(entry: dict[str, Any]) -> str:
+            label = entry.get("model", entry.get("models", "generative"))
+            attempts = entry.get("model_attempts") or []
+            if attempts:
+                detail = "; ".join(
+                    f"{a.get('model')} -> {a.get('status') if a.get('status') is not None else 'transport error'}"
+                    for a in attempts
+                )
+                return f"tier {entry['tier']} ({label}): {detail}"
+            return f"tier {entry['tier']} ({label}): {entry.get('status')}"
+
         raise DecisionError(
             "All decision tiers failed or refused: "
-            + "; ".join(f"tier {t['tier']} ({t.get('model', t.get('models', 'generative'))}): {t.get('status')}" for t in trail)
+            + "; ".join(_tier_summary(t) for t in trail),
+            trail=trail,
         )
     return {
         "answers": final,

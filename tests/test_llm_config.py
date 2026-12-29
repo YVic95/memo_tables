@@ -240,6 +240,11 @@ def test_decide_exhausts_chain_on_persistent_429(monkeypatch):
     except llm_module.DecisionError as exc:
         assert exc.status == 429
         assert "All 2 decision model(s) failed" in str(exc)
+        # Failure diagnostics mirror the success path's model_attempts.
+        assert [a["model"] for a in exc.model_attempts] == ["model-a/free", "model-b/paid"]
+        assert [a["status"] for a in exc.model_attempts] == [429, 429]
+        assert [f["model"] for f in exc.failures] == ["model-a/free", "model-b/paid"]
+        assert all(f["status"] == 429 for f in exc.failures)
     assert len(calls) == 2
 
 
@@ -346,6 +351,36 @@ def test_escalation_uncertain_question_goes_to_secondary_only(monkeypatch):
     assert result["answers"]["is_verb"]["tier"] == 2
     assert result["answers"]["is_verb"]["confident"] is True
     assert result["answers"]["is_noun"]["tier"] == 1
+
+
+def test_escalation_all_tiers_failed_carries_failure_trail(monkeypatch):
+    import graphs.llm as llm_module
+
+    attempts1 = [{"model": "primary-x", "status": None, "latency_s": 0.1},
+                 {"model": "primary-x", "status": 503, "latency_s": 0.2}]
+    attempts2 = [{"model": "secondary-y", "status": 429, "latency_s": 0.1}]
+    llm_module, _calls = _fake_tier_decide(
+        monkeypatch,
+        tier1=llm_module.DecisionError("primary down", status=None,
+                                       model_attempts=attempts1,
+                                       failures=[{"model": "primary-x", "status": None, "error": "transport"}]),
+        tier2=llm_module.DecisionError("secondary down", status=429,
+                                       model_attempts=attempts2,
+                                       failures=[{"model": "secondary-y", "status": 429, "error": "rate limited"}]),
+    )
+
+    try:
+        llm_module.decide_with_escalation(
+            "s", _Q, secondary_models=["secondary-y"], use_generative_judge=False)
+        raise AssertionError("expected DecisionError")
+    except llm_module.DecisionError as exc:
+        message = str(exc)
+        assert "primary-x -> transport error" in message
+        assert "secondary-y -> 429" in message
+        assert [t["tier"] for t in exc.trail] == [1, 2]
+        assert exc.trail[0]["model_attempts"] == attempts1
+        assert exc.trail[0]["failures"][0]["error"] == "transport"
+        assert exc.trail[1]["model_attempts"] == attempts2
 
 
 def test_escalation_generative_judge_when_secondary_unavailable(monkeypatch):
