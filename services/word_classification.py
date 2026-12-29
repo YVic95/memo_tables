@@ -7,6 +7,7 @@ categories; a close second or low top probability means `review`, never a
 silent guess. Every answer is persisted via crud.word_ingestion_decisions.
 """
 
+import copy
 import uuid
 
 from sqlalchemy.orm import Session
@@ -243,13 +244,27 @@ def make_stub_classifier(db: Session, language_id: uuid.UUID, native_language_id
     reuses it and skips re-classifying. Decisions are not logged to the
     decision table here (log_decisions=False): stub creation runs inside
     the exercise-writer transaction, which must not commit mid-flight.
+
+    Verdicts are cached per (lemma, context) for the lifetime of this
+    classifier instance (one writer operation): exercise generation asks
+    about the same unknown tokens across many sentences, and re-deciding
+    an identical (lemma, reason, suggestion) question only re-pays the
+    decider call. The context is part of the key, so a token asked about
+    in a different sense/suggestion is re-decided; failures are not
+    cached. Callers get deep copies so mutating a returned report cannot
+    poison the cached verdict. (Session 16 finding 3, applied.)
     """
+
+    cache: dict[tuple[str, str | None], dict] = {}
 
     def _classify(lemma: str, reason: str | None = None, suggestion: str | None = None):
         context = reason or ""
         if suggestion:
             context = f"{context} (profile/generator suggestion: {suggestion})".strip()
-        return classify_word(
+        key = (lemma, context or None)
+        if key in cache:
+            return copy.deepcopy(cache[key])
+        report = classify_word(
             db,
             lemma,
             language_id=language_id,
@@ -257,5 +272,7 @@ def make_stub_classifier(db: Session, language_id: uuid.UUID, native_language_id
             context_sentence=context or None,
             log_decisions=False,
         )
+        cache[key] = copy.deepcopy(report)
+        return report
 
     return _classify
