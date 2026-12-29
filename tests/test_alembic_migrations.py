@@ -10,21 +10,18 @@ Postgres is unreachable. The disposable database is dropped on the way out, so
 nothing the dev stack owns is read or written.
 """
 
-import logging.config
 import os
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import partial
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
-from database import DATABASE_URL
+from tests._live_postgres import disposable_postgres, leaving_host_logging_alone
 
 ALEMBIC_INI = "alembic.ini"
 DISPOSABLE_DATABASE = "memo_tables_alembic_test"
@@ -33,24 +30,6 @@ DISPOSABLE_DATABASE = "memo_tables_alembic_test"
 # Pinning it is what makes the first test a test of the migration rather than a
 # snapshot of the current schema.
 CONSTRAINT_ADDED_AT = "99012e1bc634"
-
-EXTENSIONS = ("pg_trgm", "vector")
-
-
-@contextmanager
-def _leaving_host_logging_alone():
-    """Keep `alembic/env.py` from reconfiguring logging process-wide.
-
-    `env.py` calls `logging.config.fileConfig`, which disables every logger that
-    already exists unless told otherwise. That is right for a command-line run
-    and wrong for a test suite running Alembic in-process.
-    """
-    configure = logging.config.fileConfig
-    logging.config.fileConfig = partial(configure, disable_existing_loggers=False)
-    try:
-        yield
-    finally:
-        logging.config.fileConfig = configure
 
 
 @dataclass
@@ -68,7 +47,7 @@ class MigratedPostgres:
     config: Config
 
     def upgrade(self, revision: str) -> None:
-        with _leaving_host_logging_alone():
+        with leaving_host_logging_alone():
             command.upgrade(self.config, revision)
 
     def insert(self, statement: str, **parameters) -> None:
@@ -125,68 +104,20 @@ class MigratedPostgres:
             )
 
 
-def _drop_database(admin_engine: Engine, name: str) -> None:
-    with admin_engine.connect().execution_options(
-        isolation_level="AUTOCOMMIT"
-    ) as connection:
-        connection.execute(
-            text(
-                "select pg_terminate_backend(pid) from pg_stat_activity"
-                " where datname = :name and pid <> pg_backend_pid()"
-            ),
-            {"name": name},
-        )
-        connection.execute(text(f'drop database if exists "{name}"'))
-
-
 @pytest.fixture()
 def migrated_postgres():
     """An empty database on the local Postgres, with no migrations applied yet."""
     if os.environ.get("ALEMBIC_LIVE_CHECK") != "1":
         pytest.skip("set ALEMBIC_LIVE_CHECK=1 to run migrations against local Postgres")
 
-    admin_url = make_url(DATABASE_URL)
-    admin_engine = create_engine(admin_url)
-    try:
-        with admin_engine.connect() as connection:
-            connection.execute(text("select 1"))
-    except Exception as error:
-        pytest.skip(f"local Postgres is unavailable: {error}")
-
-    database_url = admin_url.set(database=DISPOSABLE_DATABASE)
-    _drop_database(admin_engine, DISPOSABLE_DATABASE)
-    with admin_engine.connect().execution_options(
-        isolation_level="AUTOCOMMIT"
-    ) as connection:
-        connection.execute(text(f'create database "{DISPOSABLE_DATABASE}"'))
-
-    engine = create_engine(database_url)
-    # The migrations assume the extensions the Supabase stack enables, including
-    # `pg_trgm`, which the trigram index on rule names needs.
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-        for extension in EXTENSIONS:
-            connection.execute(text(f"create extension if not exists {extension}"))
-    with engine.begin() as connection:
-        connection.execute(text("create schema if not exists auth"))
-        connection.execute(
-            text(
-                "create or replace function auth.jwt() returns jsonb "
-                "language sql stable as $$ select '{}'::jsonb $$"
-            )
-        )
-
-    # `alembic/env.py` reads the URL from the environment rather than the ini.
-    previous_url = os.environ["DATABASE_URL_LOCAL"]
-    os.environ["DATABASE_URL_LOCAL"] = database_url.render_as_string(
-        hide_password=False
-    )
-    try:
+    with disposable_postgres(
+        DISPOSABLE_DATABASE,
+        auth_statements=(
+            "create or replace function auth.jwt() returns jsonb "
+            "language sql stable as $$ select '{}'::jsonb $$",
+        ),
+    ) as engine:
         yield MigratedPostgres(engine=engine, config=Config(ALEMBIC_INI))
-    finally:
-        os.environ["DATABASE_URL_LOCAL"] = previous_url
-        engine.dispose()
-        _drop_database(admin_engine, DISPOSABLE_DATABASE)
-        admin_engine.dispose()
 
 
 class TestCanonicalRuleIdIsNotUnique:
@@ -298,7 +229,7 @@ class TestCanonicalRuleIdIsNotUnique:
                     text(
                         "select conname from pg_constraint "
                         "where conname in ("
-                        "'uq_base_words_language_text_category', "
+                        "'uq_base_words_language_text_category_sense', "
                         "'uq_word_rule_assignments_word_rule', "
                         "'uq_word_forms_assignment_row', "
                         "'ck_word_forms_single_token')"
@@ -306,7 +237,7 @@ class TestCanonicalRuleIdIsNotUnique:
                 ).scalars()
             )
             assert exercise_constraints == {
-                "uq_base_words_language_text_category",
+                "uq_base_words_language_text_category_sense",
                 "uq_word_rule_assignments_word_rule",
                 "uq_word_forms_assignment_row",
                 "ck_word_forms_single_token",

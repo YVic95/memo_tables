@@ -34,6 +34,9 @@ class WaitingListEntry(Base):
         nullable=False,
     )
     unsubscribed_at = Column(DateTime(timezone=True), nullable=True)
+    confirmation_token_hash = Column(String(64), nullable=True)
+    token_expires_at = Column(DateTime(timezone=True), nullable=True)
+    confirmed_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -52,5 +55,12 @@ class WaitingListEntry(Base):
             "uq_waiting_list_entries_email_normalized",
             text("lower(trim(email))"),
             unique=True,
+        ),
+        Index(
+            "uq_waiting_list_entries_confirmation_token_hash",
+            "confirmation_token_hash",
+            unique=True,
+            postgresql_where=text("confirmation_token_hash IS NOT NULL"),
+            sqlite_where=text("confirmation_token_hash IS NOT NULL"),
         ),
     )
