@@ -61,15 +61,25 @@ def upgrade() -> None:
         )
     if spanish_ids:
         payload = _seed_profile()
+        profile_json_columns = (
+            "seed_inventories",
+            "auxiliary_words",
+            "person_aliases",
+            "reflexive_pronoun_by_person",
+            "reflexive_lemma_suffixes",
+            "pattern_guidance",
+            "word_subtypes",
+            "light_categories",
+        )
+        profile_columns = (*profile_json_columns, "lemma_form_note")
+        # This historical revision owns only these columns. Later profile
+        # fields are added and seeded by their own revisions.
+        payload = {name: payload[name] for name in profile_columns}
         profile_table = sa.table(
             "language_ingestion_profiles",
             sa.column("id", postgresql.UUID(as_uuid=True)),
             sa.column("language_id", postgresql.UUID(as_uuid=True)),
-            *(sa.column(name, json_type) for name in (
-                "seed_inventories", "auxiliary_words", "person_aliases",
-                "reflexive_pronoun_by_person", "reflexive_lemma_suffixes",
-                "pattern_guidance", "word_subtypes", "light_categories",
-            )),
+            *(sa.column(name, json_type) for name in profile_json_columns),
             sa.column("lemma_form_note", sa.Text()),
         )
         bind.execute(sa.insert(profile_table).values(

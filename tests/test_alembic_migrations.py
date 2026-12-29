@@ -120,6 +120,33 @@ def migrated_postgres():
         yield MigratedPostgres(engine=engine, config=Config(ALEMBIC_INI))
 
 
+class TestLanguageIngestionProfileMigration:
+    def test_existing_spanish_language_migrates_with_stub_morphology_rules(
+        self, migrated_postgres
+    ):
+        migrated_postgres.upgrade("f5a6b7c8d9e0")
+        language_id = uuid.uuid4()
+        migrated_postgres.insert(
+            "insert into languages (id, code, name)"
+            " values (:id, 'es', 'Spanish')",
+            id=language_id,
+        )
+
+        migrated_postgres.upgrade("head")
+
+        with migrated_postgres.engine.connect() as connection:
+            profile = connection.execute(
+                text(
+                    "select stub_morphology_rules from language_ingestion_profiles "
+                    "where language_id = :language_id"
+                ),
+                {"language_id": language_id},
+            ).scalar_one()
+
+        assert profile["explicit_words"]["ser"] == "verb"
+        assert profile["rules"]
+
+
 class TestCanonicalRuleIdIsNotUnique:
     def test_a_second_rule_sharing_a_catalog_entry_is_rejected_before_the_drop(
         self, migrated_postgres
