@@ -1320,6 +1320,96 @@ def test_write_reuses_identical_exercise_after_hash_drift(
     ).count() == 1
 
 
+def test_find_identical_skips_other_words_exercises(
+    db_session, grammar_rule, table_env, language_es, word_category
+):
+    """Step E latency (Session 18 finding 3, applied): the identical-
+    exercise second-chance scan must not compute a full DB signature for
+    every exercise in the (rule, kind, step) bucket. A signature's column
+    key is always this word, so other words' exercises can never match;
+    pre-filtering candidates by their word axis is semantically identical
+    but avoids the O(bucket) signature scan on every new exercise."""
+    import uuid as _uuid
+
+    from sqlalchemy import event
+
+    from crud.table_data import get_or_create_base_word
+    from models.exercise_axes import ExerciseAxis
+    from models.exercise_table_cells import ExerciseTableCell
+    from models.exercises import Exercise
+    from services.exercise_writer import (
+        _find_identical_table_exercise,
+        _resolved_table_signature,
+    )
+
+    word = table_env["word"]
+    row = table_env["rows"][0]
+    step_id = table_env["step"].id
+
+    def _exercise_for(owner, value, marker):
+        ex = Exercise(
+            grammar_rule_id=grammar_rule.id, kind="table", title="t",
+            scenario_step_id=step_id, position=0,
+            content_hash=f"hash-{marker}",
+        )
+        db_session.add(ex)
+        db_session.flush()
+        row_axis = ExerciseAxis(
+            exercise_id=ex.id, side="row", position=0,
+            grammar_rule_row_id=row.id,
+        )
+        col_axis = ExerciseAxis(
+            exercise_id=ex.id, side="column", position=0,
+            base_word_id=owner.id,
+        )
+        db_session.add_all([row_axis, col_axis])
+        db_session.flush()
+        db_session.add(ExerciseTableCell(
+            exercise_id=ex.id, row_axis_id=row_axis.id,
+            column_axis_id=col_axis.id, value=value,
+        ))
+        db_session.flush()
+        return ex
+
+    # 25 exercises for other words in the same bucket: never a match for
+    # `word` (different column word id), identical cell value or not.
+    for i in range(25):
+        other = get_or_create_base_word(
+            db_session, f"other{i}", language_es.id, word_category.id
+        )
+        _exercise_for(other, "mesaré", f"other-{i}")
+    db_session.commit()
+
+    signature = _resolved_table_signature(
+        word, [(("row", str(row.id)), "mesaré", [])]
+    )
+
+    statements = []
+
+    def _count(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(db_session.bind, "before_cursor_execute", _count)
+    try:
+        found = _find_identical_table_exercise(
+            db_session, grammar_rule.id, "table", step_id, signature
+        )
+    finally:
+        event.remove(db_session.bind, "before_cursor_execute", _count)
+    assert found is None
+    # Pre-fix this computed 25 signatures (100+ statements); the
+    # word-axis pre-filter leaves only the candidate query.
+    assert len(statements) < 15, statements
+
+    # Semantics preserved: an identical exercise for the same word is found.
+    mine = _exercise_for(word, "mesaré", "mine")
+    db_session.commit()
+    found = _find_identical_table_exercise(
+        db_session, grammar_rule.id, "table", step_id, signature
+    )
+    assert found is not None and found.id == mine.id
+
+
 def test_write_flat_quantifiers_variant_selection_explicit_error(
     db_session, language_es, language_en, word_category, grammar_rule
 ):

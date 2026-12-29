@@ -577,14 +577,37 @@ def _db_table_signature(db: Session, exercise_id) -> tuple:
 def _find_identical_table_exercise(db: Session, rule_id, kind, step_id, signature: tuple):
     """Existing exercise (rule, kind, step) with identical table signature,
     or None. Second-chance reuse after a content_hash miss, so hash drift
-    across code versions reuses instead of duplicating."""
+    across code versions reuses instead of duplicating.
+
+    Every signature from _resolved_table_signature carries the target word
+    as its column key on every cell, so a matching stored exercise must
+    have that word on a column axis. Pre-filtering candidates by that
+    axis avoids computing a full DB signature for every exercise in the
+    (rule, kind, step) bucket — other words' exercises can never match,
+    and the bucket grows with every processed word (Session 18 finding 3:
+    this scan, not stub classification, dominated Step E wall time)."""
     if not signature:
         return None
-    for existing in (
-        db.query(Exercise)
-        .filter_by(grammar_rule_id=rule_id, kind=kind, scenario_step_id=step_id)
-        .all()
-    ):
+    candidates = db.query(Exercise).filter_by(
+        grammar_rule_id=rule_id, kind=kind, scenario_step_id=step_id
+    )
+    column_keys = {cell[1] for cell in signature}
+    if len(column_keys) == 1:
+        (key_type, key_value), = column_keys
+        if key_type == "word":
+            try:
+                word_id = uuid.UUID(str(key_value))
+            except (ValueError, AttributeError, TypeError):
+                word_id = None
+            if word_id is not None:
+                candidates = candidates.filter(
+                    Exercise.id.in_(
+                        db.query(ExerciseAxis.exercise_id).filter_by(
+                            base_word_id=word_id
+                        )
+                    )
+                )
+    for existing in candidates.all():
         if _db_table_signature(db, existing.id) == signature:
             return existing
     return None
