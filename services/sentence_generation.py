@@ -7,6 +7,13 @@ depending on kind. The only hard constraint is the target word/form
 by the caller (`context["variation"]`), never as existing-vocabulary
 conditioning. Language knowledge lives in the agent; the writer validates
 the hard constraints deterministically before persisting.
+
+Return contract per kind (the writer rejects non-conforming returns):
+- sentenceGapChoice: `segments` PLUS `options` — at least two distinct
+  one-token texts including the target exactly once.
+- correctError: `segments` PLUS non-empty `wrong_sentences`.
+- table/sentenceTransformation cells: `segments` only; include
+  `row_label` in any per-cell frame seed so rounds dispatch per cell.
 """
 
 from pydantic import BaseModel, Field
