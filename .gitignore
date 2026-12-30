@@ -15,3 +15,5 @@ supabase/snippets/
 .DS_Store
 .cline
 .langgraph_api/
+
+.vscode
