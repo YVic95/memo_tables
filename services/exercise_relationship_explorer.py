@@ -412,20 +412,34 @@ def explorer_detail(db: Session, entity_type: str, entity_id: str) -> dict[str, 
                 forms.append({"ruleId": str(rule.id), "row": row.label, "value": form.form})
         segments = []
         if inspect(db.get_bind()).has_table("sentence_segments"):
-            segment_rows = db.execute(
+            # Sentences containing this word, then ALL their segments: filtering
+            # segment rows to this word alone made every occurrence render as a
+            # lone token (the full sentence template was dropped by the WHERE).
+            matched_ids = db.execute(
                 text(
-                    "SELECT ss.id, ss.text, ss.position, ss.base_word_id, bw.text AS base_word, "
-                    "ss.word_form_id, s.id AS sentence_id, s.template, r.id AS rule_id, "
-                    "r.name AS rule_name "
-                    "FROM sentence_segments ss JOIN sentences s ON s.id = ss.sentence_id "
-                    "JOIN base_words bw ON bw.id = ss.base_word_id "
-                    "JOIN grammar_rules r ON r.id = s.grammar_rule_id "
+                    "SELECT DISTINCT ss.sentence_id FROM sentence_segments ss "
                     "WHERE ss.base_word_id = :word_id OR ss.word_form_id IN ("
                     "SELECT wf.id FROM word_forms wf JOIN word_rule_assignments a "
                     "ON a.id = wf.word_rule_assignment_id WHERE a.base_word_id = :word_id) "
-                    "ORDER BY s.id, ss.position LIMIT 100"
+                    "ORDER BY ss.sentence_id LIMIT 100"
                 ), {"word_id": _uuid_bind(db, word.id)}
-            ).mappings().all()
+            ).scalars().all()
+            segment_rows = []
+            if matched_ids:
+                matched_ids = [v if isinstance(v, UUID) else UUID(str(v)) for v in matched_ids]
+                segment_rows = db.execute(
+                    text(
+                        "SELECT ss.id, ss.text, ss.position, ss.base_word_id, bw.text AS base_word, "
+                        "ss.word_form_id, s.id AS sentence_id, s.template, r.id AS rule_id, "
+                        "r.name AS rule_name "
+                        "FROM sentence_segments ss JOIN sentences s ON s.id = ss.sentence_id "
+                        "JOIN base_words bw ON bw.id = ss.base_word_id "
+                        "JOIN grammar_rules r ON r.id = s.grammar_rule_id "
+                        "WHERE ss.sentence_id IN :sentence_ids "
+                        "ORDER BY s.id, ss.position"
+                    ).bindparams(bindparam("sentence_ids", expanding=True)),
+                    {"sentence_ids": _uuid_bind(db, list(matched_ids))},
+                ).mappings().all()
             occurrences: dict[str, dict[str, Any]] = {}
             for segment in segment_rows:
                 sentence_id = str(segment["sentence_id"])

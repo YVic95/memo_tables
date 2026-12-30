@@ -1320,6 +1320,96 @@ def test_write_reuses_identical_exercise_after_hash_drift(
     ).count() == 1
 
 
+def test_find_identical_skips_other_words_exercises(
+    db_session, grammar_rule, table_env, language_es, word_category
+):
+    """Step E latency (Session 18 finding 3, applied): the identical-
+    exercise second-chance scan must not compute a full DB signature for
+    every exercise in the (rule, kind, step) bucket. A signature's column
+    key is always this word, so other words' exercises can never match;
+    pre-filtering candidates by their word axis is semantically identical
+    but avoids the O(bucket) signature scan on every new exercise."""
+    import uuid as _uuid
+
+    from sqlalchemy import event
+
+    from crud.table_data import get_or_create_base_word
+    from models.exercise_axes import ExerciseAxis
+    from models.exercise_table_cells import ExerciseTableCell
+    from models.exercises import Exercise
+    from services.exercise_writer import (
+        _find_identical_table_exercise,
+        _resolved_table_signature,
+    )
+
+    word = table_env["word"]
+    row = table_env["rows"][0]
+    step_id = table_env["step"].id
+
+    def _exercise_for(owner, value, marker):
+        ex = Exercise(
+            grammar_rule_id=grammar_rule.id, kind="table", title="t",
+            scenario_step_id=step_id, position=0,
+            content_hash=f"hash-{marker}",
+        )
+        db_session.add(ex)
+        db_session.flush()
+        row_axis = ExerciseAxis(
+            exercise_id=ex.id, side="row", position=0,
+            grammar_rule_row_id=row.id,
+        )
+        col_axis = ExerciseAxis(
+            exercise_id=ex.id, side="column", position=0,
+            base_word_id=owner.id,
+        )
+        db_session.add_all([row_axis, col_axis])
+        db_session.flush()
+        db_session.add(ExerciseTableCell(
+            exercise_id=ex.id, row_axis_id=row_axis.id,
+            column_axis_id=col_axis.id, value=value,
+        ))
+        db_session.flush()
+        return ex
+
+    # 25 exercises for other words in the same bucket: never a match for
+    # `word` (different column word id), identical cell value or not.
+    for i in range(25):
+        other = get_or_create_base_word(
+            db_session, f"other{i}", language_es.id, word_category.id
+        )
+        _exercise_for(other, "mesaré", f"other-{i}")
+    db_session.commit()
+
+    signature = _resolved_table_signature(
+        word, [(("row", str(row.id)), "mesaré", [])]
+    )
+
+    statements = []
+
+    def _count(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(db_session.bind, "before_cursor_execute", _count)
+    try:
+        found = _find_identical_table_exercise(
+            db_session, grammar_rule.id, "table", step_id, signature
+        )
+    finally:
+        event.remove(db_session.bind, "before_cursor_execute", _count)
+    assert found is None
+    # Pre-fix this computed 25 signatures (100+ statements); the
+    # word-axis pre-filter leaves only the candidate query.
+    assert len(statements) < 15, statements
+
+    # Semantics preserved: an identical exercise for the same word is found.
+    mine = _exercise_for(word, "mesaré", "mine")
+    db_session.commit()
+    found = _find_identical_table_exercise(
+        db_session, grammar_rule.id, "table", step_id, signature
+    )
+    assert found is not None and found.id == mine.id
+
+
 def test_write_flat_quantifiers_variant_selection_explicit_error(
     db_session, language_es, language_en, word_category, grammar_rule
 ):
@@ -2476,3 +2566,475 @@ def test_sentence_stub_classifier_decides_over_profile_suggestion(
     assert task.details["category_source"] == "classifier"
     assert task.details["category_suggestion"] == "verb"
     assert task.details["classification"]["primary_slug"] == "noun"
+
+
+# ---------------------------------------------------------------------------
+# Sentence skeleton hash + per-word repetition cap (2026-12-30 handoff)
+# ---------------------------------------------------------------------------
+
+
+def test_skeleton_normalization():
+    import hashlib
+    from types import SimpleNamespace
+
+    from services.sentence_persistence import (
+        skeleton_hash_for_segments,
+        skeleton_text_for_segments,
+    )
+
+    def seg(text, **kw):
+        return {"text": text, **kw}
+
+    ano = [
+        seg("El"),
+        seg("año", is_target=True, part_index=0),
+        seg("es"),
+        seg("bueno"),
+        seg("hoy."),
+    ]
+    assert skeleton_text_for_segments(ano) == "el {} es bueno hoy"
+    assert skeleton_hash_for_segments(ano) == hashlib.sha256(
+        "el {} es bueno hoy".encode()
+    ).hexdigest()
+
+    # Gender agreement is real variety: a different frame, a different hash.
+    casa = [
+        seg("La"),
+        seg("casa", is_target=True, part_index=0),
+        seg("es"),
+        seg("buena"),
+        seg("hoy."),
+    ]
+    assert skeleton_text_for_segments(casa) == "la {} es buena hoy"
+    assert skeleton_hash_for_segments(casa) != skeleton_hash_for_segments(ano)
+
+    # Same frame, different target word: intended collision.
+    tren = [
+        seg("El"),
+        seg("tren", is_target=True, part_index=0),
+        seg("es"),
+        seg("bueno"),
+        seg("hoy."),
+    ]
+    assert skeleton_hash_for_segments(tren) == skeleton_hash_for_segments(ano)
+
+    # part_index-only targets count as targets (writer blank semantics).
+    part_only = [
+        seg("El"),
+        seg("tren", part_index=0),
+        seg("es"),
+        seg("bueno"),
+        seg("hoy."),
+    ]
+    assert skeleton_text_for_segments(part_only) == "el {} es bueno hoy"
+
+    # Multi-target: every target segment is replaced.
+    multi = [
+        seg("Yo"),
+        seg("he", is_target=True, part_index=0),
+        seg("hablado", is_target=True, part_index=1),
+        seg("hoy."),
+    ]
+    assert skeleton_text_for_segments(multi) == "yo {} {} hoy"
+
+    # No-target fallback: whole template, casefolded, trailing .!? stripped.
+    plain = [seg("El"), seg("tren"), seg("llega!")]
+    assert skeleton_text_for_segments(plain) == "el tren llega"
+
+    # Whitespace collapses; object segments work too.
+    objs = [SimpleNamespace(text="  El ", is_target=False, part_index=-1),
+            SimpleNamespace(text="tren", is_target=True, part_index=0)]
+    assert skeleton_text_for_segments(objs) == "el {}"
+
+
+def test_persist_sentence_stores_skeleton_hash_both_styles(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    import hashlib
+
+    from models.sentences import Sentence
+    from services.sentence_persistence import persist_sentence
+
+    env = _hablar_env(db_session, language_es, language_en, word_category, grammar_rule, number=31)
+    word, rule = env["word"], env["rule"]
+
+    def _segs(style):
+        target = {"text": "hablo", "base_word_id": word.id, "part_index": 0}
+        if style == "is_target":
+            target["is_target"] = True
+        return [
+            {"text": "Yo", "base_word": "yo", "is_target": False, "part_index": -1},
+            target,
+            {"text": "hoy.", "base_word": "hoy", "is_target": False, "part_index": -1},
+        ]
+
+    first, _rows, _stubs = persist_sentence(
+        db_session, language_id=language_es.id,
+        word_category_id=rule.word_category_id, grammar_rule_id=rule.id,
+        segments=_segs("is_target"),
+    )
+    second, _rows, _stubs = persist_sentence(
+        db_session, language_id=language_es.id,
+        word_category_id=rule.word_category_id, grammar_rule_id=rule.id,
+        segments=_segs("part_index"),
+    )
+    db_session.commit()
+    expected = hashlib.sha256("yo {} hoy".encode()).hexdigest()
+    assert first.skeleton_hash == expected
+    assert second.skeleton_hash == expected
+    assert len(first.skeleton_hash) == 64
+    assert db_session.query(Sentence).filter(Sentence.skeleton_hash.is_(None)).count() == 0
+
+
+def _skeleton_gap_env(db_session, language_es, language_en, word_category, grammar_rule, *, word_text, number):
+    from crud.table_data import get_or_create_base_word
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rules import GrammarRule
+
+    rule = GrammarRule(
+        name=f"Skeleton gap {number} (test)", description="gap",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "sentenceGapChoice",
+            "example": {"items": [{"id": "item-1", "prompt": {"kind": "sentence", "segments": []},
+                                   "response": {"kind": "singleChoice", "options": [], "correctOptionId": "a"}}]},
+        }]},
+    ))
+    db_session.commit()
+    word = get_or_create_base_word(db_session, word_text, language_es.id, word_category.id)
+    step = _step(db_session, language_es, language_en, word_category, number=number)
+    return {"rule": rule, "word": word, "step": step}
+
+
+def _seed_skeleton_sentences(db_session, language_es, env, count):
+    """Create `count` linked gap-choice sentences with skeleton
+    'la {} es grande' for env word, through the writer itself (so the
+    sentences carry item target links like production rows). Options
+    rotate per call so each call is a distinct exercise."""
+    from services.exercise_writer import write_table_exercise
+
+    word, rule = env["word"], env["rule"]
+    option_sets = [["mesa", "casa", "libro"], ["casa", "mesa", "libro"], ["libro", "casa", "mesa"]]
+    calls = {"n": 0}
+
+    def gen(context):
+        options = option_sets[calls["n"] % len(option_sets)]
+        calls["n"] += 1
+        return {
+            "segments": _gap_segments(word.text),
+            "options": list(options),
+            "wrong_sentences": [],
+        }
+
+    for _ in range(count):
+        result = write_table_exercise(
+            db_session, word, rule, blueprint_index=0, step_id=env["step"].id,
+            sentence_generator=gen,
+        )
+        assert result["created"] is True, result
+    db_session.commit()
+
+
+def _gap_segments(word_text, extra=""):
+    segs = [
+        {"text": "La", "base_word": "el", "category_slug": "article", "is_target": False, "part_index": -1},
+        {"text": word_text, "base_word": word_text, "category_slug": "noun", "is_target": True, "part_index": 0},
+        {"text": "es", "base_word": "ser", "category_slug": "verb", "is_target": False, "part_index": -1},
+    ]
+    if extra:
+        segs.append({"text": extra, "base_word": extra, "category_slug": "adverb", "is_target": False, "part_index": -1})
+    segs.append({"text": "grande", "base_word": "grande", "category_slug": "adjective", "is_target": False, "part_index": -1})
+    return segs
+
+
+def test_skeleton_cap_retries_with_attempt_context(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """At cap (2 existing same-skeleton sentences for this word): attempt 0
+    is re-asked with skeleton_attempt=1; the varied frame succeeds. The
+    overused skeleton is passed as an avoid_skeletons hint."""
+    import uuid as _uuid
+
+    from models.exercises import Exercise
+    from models.sentences import Sentence
+    from services.exercise_writer import write_table_exercise
+
+    env = _skeleton_gap_env(
+        db_session, language_es, language_en, word_category, grammar_rule,
+        word_text="mesa", number=41,
+    )
+    _seed_skeleton_sentences(db_session, language_es, env, 2)
+    assert db_session.query(Sentence).count() == 2
+
+    contexts = []
+
+    def gen(context):
+        contexts.append(context)
+        extra = "muy" if context.get("skeleton_attempt", 0) > 0 else ""
+        return {
+            "segments": _gap_segments("mesa", extra),
+            "options": ["mesa", "casa", "libro"],
+            "wrong_sentences": [],
+        }
+
+    result = write_table_exercise(
+        db_session, env["word"], env["rule"], blueprint_index=0, step_id=env["step"].id,
+        sentence_generator=gen,
+    )
+    assert result["created"] is True, result
+    assert [c["skeleton_attempt"] for c in contexts] == [0, 1]
+    assert contexts[0]["avoid_skeletons"][0]["skeleton"] == "la {} es grande"
+    assert contexts[0]["avoid_skeletons"][0]["count"] == 2
+    exercise = db_session.get(Exercise, _uuid.UUID(result["exercise_id"]))
+    templates = {s.template for s in db_session.query(Sentence).all()}
+    assert "La mesa es muy grande" in templates
+    assert templates == {"La mesa es grande", "La mesa es muy grande"}
+    assert db_session.query(Exercise).count() == 3  # 2 seeded + 1 varied
+    assert exercise is not None
+
+
+def test_skeleton_cap_exhausted_fails_triple_without_partial_rows(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Generator always returning the capped frame: initial try + 2 retries,
+    then the triple lands in errors (reported, not fatal) with no partial
+    exercise/item/sentence rows left behind."""
+    from models.exercise_items import ExerciseItem
+    from models.exercises import Exercise
+    from models.sentences import Sentence
+    from services.exercise_writer import write_chosen_table_exercises
+
+    env = _skeleton_gap_env(
+        db_session, language_es, language_en, word_category, grammar_rule,
+        word_text="mesa", number=42,
+    )
+    _seed_skeleton_sentences(db_session, language_es, env, 2)
+
+    attempts = []
+
+    def gen(context):
+        attempts.append(context.get("skeleton_attempt"))
+        return {
+            "segments": _gap_segments("mesa"),
+            "options": ["mesa", "casa", "libro"],
+            "wrong_sentences": [],
+        }
+
+    report = write_chosen_table_exercises(
+        db_session, env["word"],
+        [{
+            "grammar_rule_id": str(env["rule"].id), "blueprint_index": 0,
+            "step_id": str(env["step"].id), "kind": "sentenceGapChoice",
+        }],
+        sentence_generator=gen,
+    )
+    assert attempts == [0, 1, 2]
+    assert report["created"] == [] and report["reused"] == []
+    assert len(report["errors"]) == 1
+    assert "skeleton repeat cap" in report["errors"][0]["error"]
+    assert "mesa" in report["errors"][0]["error"]
+    assert db_session.query(Exercise).count() == 2  # only the seeded exercises
+    assert db_session.query(ExerciseItem).count() == 2
+    assert db_session.query(Sentence).count() == 2  # only the pre-seeded rows
+
+
+def test_skeleton_cap_is_per_target_word(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """The same skeleton at cap for mesa does not block casa: the cap is
+    scoped per target base word, not global."""
+    from models.exercises import Exercise
+    from services.exercise_writer import write_table_exercise
+
+    env = _skeleton_gap_env(
+        db_session, language_es, language_en, word_category, grammar_rule,
+        word_text="mesa", number=43,
+    )
+    _seed_skeleton_sentences(db_session, language_es, env, 2)
+
+    from crud.table_data import get_or_create_base_word
+
+    casa = get_or_create_base_word(db_session, "casa", language_es.id, word_category.id)
+    attempts = []
+
+    def gen(context):
+        attempts.append(context.get("skeleton_attempt"))
+        return {
+            "segments": _gap_segments(context["word_text"]),
+            "options": [context["word_text"], "mesa", "libro"],
+            "wrong_sentences": [],
+        }
+
+    result = write_table_exercise(
+        db_session, casa, env["rule"], blueprint_index=0, step_id=env["step"].id,
+        sentence_generator=gen,
+    )
+    assert result["created"] is True, result
+    assert attempts == [0]
+    assert db_session.query(Exercise).count() == 3  # 2 seeded for mesa + 1 for casa
+
+
+def test_sentence_table_skeleton_distinct_and_reuse(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """Table kind: two different skeletons for the same word/rule/step
+    produce two distinct exercises; the identical skeleton reuses."""
+    from models.exercises import Exercise
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.sentences import Sentence
+    from services.exercise_writer import write_table_exercise
+
+    env = _hablar_env(db_session, language_es, language_en, word_category, grammar_rule, number=44)
+
+    def _cell(form):
+        return {"value": [form], "slots": [{
+            "kind": "sentenceTransformation", "value": form, "baseWordIndex": 0,
+            "parts": [{"index": 0, "role": "verb", "value": form, "mode": "transformation", "baseWord": "hablar"}],
+        }]}
+
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=env["rule"].id, version=1,
+        template={"exercise_blueprints": [{
+            "kind": "sentenceTransformation",
+            "example": {"table": {
+                "rows": [{"label": "Yo"}, {"label": "Tú"}],
+                "columns": [{"label": "hablar"}],
+                "baseWords": ["hablar"],
+                "kinds": ["sentenceTransformation"],
+                "cells": [[_cell("hablo")], [_cell("hablas")]],
+            }},
+        }]},
+    ))
+    db_session.commit()
+
+    def _gen(marker):
+        def gen(context):
+            label = context["row_label"]
+            return {"segments": [
+                {"text": label, "base_word": label.casefold(), "is_target": False, "part_index": -1},
+                {"text": context["target_text"], "base_word": "hablar", "is_target": True, "part_index": 0},
+                {"text": marker, "base_word": marker.rstrip(".!?"), "is_target": False, "part_index": -1},
+            ]}
+        return gen
+
+    first = write_table_exercise(
+        db_session, env["word"], env["rule"], blueprint_index=0, step_id=env["step"].id,
+        sentence_generator=_gen("hoy."),
+    )
+    assert first["created"] is True, first
+    assert first["sentences_created"] == 2
+
+    again = write_table_exercise(
+        db_session, env["word"], env["rule"], blueprint_index=0, step_id=env["step"].id,
+        sentence_generator=_gen("hoy."),
+    )
+    assert again["created"] is False
+    assert again["exercise_id"] == first["exercise_id"]
+    assert db_session.query(Exercise).count() == 1
+    assert db_session.query(Sentence).count() == 2
+
+    varied = write_table_exercise(
+        db_session, env["word"], env["rule"], blueprint_index=0, step_id=env["step"].id,
+        sentence_generator=_gen("ayer."),
+    )
+    assert varied["created"] is True, varied
+    assert varied["exercise_id"] != first["exercise_id"]
+    assert db_session.query(Exercise).count() == 2
+    templates = {s.template for s in db_session.query(Sentence).all()}
+    assert templates == {"Yo hablo hoy.", "Tú hablas hoy.", "Yo hablo ayer.", "Tú hablas ayer."}
+    hashes = {s.skeleton_hash for s in db_session.query(Sentence).all()}
+    # yo/tú subjects differ per row; hoy vs ayer frames differ per exercise.
+    assert len(hashes) == 4
+
+
+def test_item_exercise_dedupes_across_steps_translation(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """P2: identical item-kind content under a different scenario step
+    reuses the existing exercise instead of duplicating it (content
+    hashes include the step, so the primary check misses; the
+    step-ignoring second-chance check must hit)."""
+    from crud.table_data import get_or_create_base_word, get_or_create_word_translation
+    from models.exercises import Exercise
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rules import GrammarRule
+    from services.exercise_writer import write_table_exercise
+
+    step1 = _step(db_session, language_es, language_en, word_category, number=51)
+    step2 = _step(db_session, language_es, language_en, word_category, number=52)
+    mesa = get_or_create_base_word(db_session, "mesa", language_es.id, word_category.id)
+    get_or_create_word_translation(db_session, mesa.id, language_en.id, "table")
+    rule = GrammarRule(
+        name="Dedupe translations (test)", description="dedupe",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [
+            {"kind": "translationSpelling", "example": {"items": []}},
+            {"kind": "translationMatch", "example": {"pairs": []}},
+        ]},
+    ))
+    db_session.commit()
+
+    first = write_table_exercise(db_session, mesa, rule, blueprint_index=0, step_id=step1.id)
+    assert first["created"] is True, first
+    second = write_table_exercise(db_session, mesa, rule, blueprint_index=0, step_id=step2.id)
+    assert second["created"] is False
+    assert second["exercise_id"] == first["exercise_id"]
+    assert db_session.query(Exercise).count() == 1
+
+    match1 = write_table_exercise(db_session, mesa, rule, blueprint_index=1, step_id=step1.id)
+    assert match1["created"] is True, match1
+    match2 = write_table_exercise(db_session, mesa, rule, blueprint_index=1, step_id=step2.id)
+    assert match2["created"] is False
+    assert match2["exercise_id"] == match1["exercise_id"]
+    assert db_session.query(Exercise).count() == 2
+
+
+def test_item_exercise_dedupes_across_steps_sentence_gap_choice(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """P2 (sentence kinds): same frame+options under another step reuses
+    the existing exercise and leaves no duplicate sentence behind."""
+    from models.exercises import Exercise
+    from models.sentences import Sentence
+    from services.exercise_writer import write_table_exercise
+
+    env = _skeleton_gap_env(
+        db_session, language_es, language_en, word_category, grammar_rule,
+        word_text="mesa", number=53,
+    )
+    other_step = _step(db_session, language_es, language_en, word_category, number=54)
+
+    def gen(context):
+        return {
+            "segments": _gap_segments("mesa"),
+            "options": ["mesa", "casa", "libro"],
+            "wrong_sentences": [],
+        }
+
+    first = write_table_exercise(
+        db_session, env["word"], env["rule"], blueprint_index=0, step_id=env["step"].id,
+        sentence_generator=gen,
+    )
+    assert first["created"] is True, first
+    second = write_table_exercise(
+        db_session, env["word"], env["rule"], blueprint_index=0, step_id=other_step.id,
+        sentence_generator=gen,
+    )
+    assert second["created"] is False
+    assert second["exercise_id"] == first["exercise_id"]
+    assert db_session.query(Exercise).count() == 1
+    assert db_session.query(Sentence).count() == 1

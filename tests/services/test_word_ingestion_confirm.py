@@ -292,3 +292,61 @@ def test_confirm_light_rule_less_category_translation_only_complete(
     assert result["missing"] == []
     assert result["details"]["accepted_translation_only"] is True
     assert result["details"]["no_covering_rules"] is True
+
+
+def test_confirm_reports_completion_gaps(
+    db_session, language_es, language_en, word_category, grammar_rule, report_env
+):
+    """Full words accepted only for row-less rules / only
+    wordTransformation triples surface completion_gaps at confirm
+    (report-only; bands are captured unchanged)."""
+    from services.word_ingestion_confirm import confirm_word
+    from services.word_suitability import build_suitability_report
+
+    report = build_suitability_report(
+        db_session,
+        "mesa",
+        word_category_slug="noun",
+        language_id=language_es.id,
+        properties={"has_translation": False},
+        decider=_fake_decider({"cand_000": 0.95}),
+    )
+    candidate = report["candidates"][0]
+
+    def choice(kind, accepted=True):
+        return {
+            "key": candidate["key"],
+            "grammar_rule_id": candidate["grammar_rule_id"],
+            "blueprint_index": candidate["blueprint_index"],
+            "step_id": candidate["step_id"],
+            "kind": kind,
+            "band": candidate["band"],
+            "probability": candidate["probability"],
+            "accepted": accepted,
+        }
+
+    junk_only = confirm_word(
+        db_session,
+        lemma_text="mesa",
+        language_id=language_es.id,
+        word_category_id=word_category.id,
+        native_language_id=language_en.id,
+        translation="table",
+        suitability_choices=[choice("wordTransformation")],
+    )
+    assert junk_only["completion_gaps"] == [
+        "no_form_bearing_rule_accepted",
+        "only_word_transformation_accepts",
+    ]
+    assert junk_only["details"]["completion_gaps"] == junk_only["completion_gaps"]
+
+    table_only = confirm_word(
+        db_session,
+        lemma_text="silla",
+        language_id=language_es.id,
+        word_category_id=word_category.id,
+        native_language_id=language_en.id,
+        translation="chair",
+        suitability_choices=[choice("table")],
+    )
+    assert table_only["completion_gaps"] == ["no_form_bearing_rule_accepted"]

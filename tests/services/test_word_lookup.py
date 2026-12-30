@@ -217,6 +217,107 @@ class TestLookupWord:
         assert result.base_word.text == "hablar"
         assert result.as_form_matches[0]["word_form"].form == "hablo"
 
+    def _verb_with_form(
+        self, db_session, language_es, verb_category, grammar_rule,
+        *, verb_text="partir", form_text="parte",
+    ):
+        from models.grammar_rules import GrammarRule
+
+        verb_rule = GrammarRule(
+            name="Present",
+            language_id=language_es.id,
+            word_category_id=verb_category.id,
+            canonical_rule_id=grammar_rule.canonical_rule_id,
+        )
+        db_session.add(verb_rule)
+        db_session.commit()
+        db_session.refresh(verb_rule)
+        word = get_or_create_base_word(
+            db_session, verb_text, language_es.id, verb_category.id
+        )
+        assignment = create_word_rule_assignment(db_session, word.id, verb_rule.id)
+        row = create_grammar_rule_row(db_session, verb_rule.id, "yo", None, 1, 0)
+        get_or_create_word_form(db_session, assignment.id, row.id, form_text)
+        return word, verb_rule
+
+    def test_category_hint_does_not_as_form_resolve_across_categories(
+        self, db_session, language_es, language_en, word_category,
+        verb_category, grammar_rule,
+    ):
+        """F1 (noun pilot): typed noun lemma coinciding with a stored verb
+        form must NOT resolve to the verb when a noun category hint was
+        supplied — NOT_FOUND lets lemma resolution/classification judge
+        the typed lemma (.parte. -> verb *partir* derailed noun runs)."""
+        self._verb_with_form(db_session, language_es, verb_category, grammar_rule)
+
+        hinted_noun = lookup_word(
+            db_session, "parte", language_id=language_es.id,
+            word_category_id=word_category.id,
+        )
+        assert hinted_noun.outcome == NOT_FOUND
+        assert hinted_noun.base_word is None
+        # The cross-category form match stays visible for diagnostics.
+        assert [m["word_form"].form for m in hinted_noun.as_form_matches] == ["parte"]
+
+        # Unhinted path unchanged: as-form still resolves to the verb.
+        unhinted = lookup_word(db_session, "parte", language_id=language_es.id)
+        assert unhinted.outcome == EXISTS_AS_FORM
+        assert unhinted.base_word.text == "partir"
+
+        # A hint for the form's own category still resolves as-form.
+        hinted_verb = lookup_word(
+            db_session, "parte", language_id=language_es.id,
+            word_category_id=verb_category.id,
+        )
+        assert hinted_verb.outcome == EXISTS_AS_FORM
+        assert hinted_verb.base_word.text == "partir"
+
+    def test_category_hint_no_cross_category_lemma_ambiguity(
+        self, db_session, language_es, word_category, verb_category
+    ):
+        """A lemma row existing only in another category does not block a
+        hinted lookup as AMBIGUOUS: no exact row in the hinted category
+        means NOT_FOUND (classification judges the typed lemma)."""
+        get_or_create_base_word(db_session, "poder", language_es.id, verb_category.id)
+        hinted = lookup_word(
+            db_session, "poder", language_id=language_es.id,
+            word_category_id=word_category.id,
+        )
+        assert hinted.outcome == NOT_FOUND
+        assert hinted.base_word is None
+        unhinted = lookup_word(db_session, "poder", language_id=language_es.id)
+        assert unhinted.outcome == EXISTS_STUB
+
+    def test_lookup_index_invalidates_on_writes_within_session(
+        self, db_session, language_es, word_category, grammar_rule
+    ):
+        """The per-session lookup index (performance) must not go stale:
+        words/forms created after a lookup are visible to the next one
+        on the same session."""
+        assert lookup_word(
+            db_session, "nueva", language_id=language_es.id
+        ).outcome == NOT_FOUND
+        word = get_or_create_base_word(
+            db_session, "nueva", language_es.id, word_category.id
+        )
+        result = lookup_word(db_session, "nueva", language_id=language_es.id)
+        assert result.outcome == EXISTS_STUB
+        assert result.base_word.id == word.id
+
+        assert lookup_word(
+            db_session, "nuevas", language_id=language_es.id
+        ).outcome == NOT_FOUND
+        assignment = create_word_rule_assignment(
+            db_session, word.id, grammar_rule.id
+        )
+        row = create_grammar_rule_row(
+            db_session, grammar_rule.id, "plural", None, 2, 0
+        )
+        get_or_create_word_form(db_session, assignment.id, row.id, "nuevas")
+        as_form = lookup_word(db_session, "nuevas", language_id=language_es.id)
+        assert as_form.outcome == EXISTS_AS_FORM
+        assert as_form.base_word.id == word.id
+
     def test_accent_folded_suggestion_does_not_match(
         self, db_session, language_es, word_category
     ):

@@ -15,6 +15,7 @@ a holey exercise.
 
 import uuid
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,13 +34,19 @@ from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
 from models.grammar_rule_rows import GrammarRuleRow
 from models.grammar_rules import GrammarRule
 from models.language import Language
+from models.sentence_segments import SentenceSegment
 from models.sentence_wrong_variants import SentenceWrongVariant
+from models.sentences import Sentence
 from models.word_form_translations import WordFormTranslation
 from models.word_forms import WordForm
 from models.word_rule_assignments import WordRuleAssignment
 from models.word_translations import WordTranslation
 from services.exercise_content_hash import compute_content_hash
-from services.sentence_persistence import persist_sentence
+from services.sentence_persistence import (
+    persist_sentence,
+    skeleton_hash_for_segments,
+    skeleton_text_for_segments,
+)
 from services.language_profiles import get_profile
 from services.word_paradigm_ensure import (
     _ensure_multiword_prerequisites,
@@ -432,6 +439,120 @@ def _fallback_sentence_segments(blueprint_segments: list, expected_targets: list
     return segments
 
 
+# Language-neutral repetition mechanics (WORD_PIPELINE_AGENT_INSTRUCTION
+# s9): a skeleton — the sentence with its target token(s) replaced by {}
+# — may occur at most this many times per target base word. Counting
+# includes backfilled historical rows and draft-only sentences (status
+# lives on Exercise, not Sentence), so drafts cannot evade the cap.
+SKELETON_REPEAT_CAP = 2
+# Re-asks of the generator (with a bumped variation seed) after a cap
+# hit before the triple fails with ValueError (reported, not fatal).
+SKELETON_MAX_RETRIES = 2
+
+
+def _target_word_ids(expected_targets, fallback_word_id=None) -> list:
+    """Distinct base word ids carried by the expected targets (compound
+    targets span several part words), falling back to the exercise word."""
+    ids: list = []
+    for target in expected_targets or ():
+        wid = target.get("base_word_id") if isinstance(target, dict) else None
+        if wid is not None and wid not in ids:
+            ids.append(wid)
+    if not ids and fallback_word_id is not None:
+        ids.append(fallback_word_id)
+    return ids
+
+
+def _skeleton_repeat_count(db, *, language_id, skeleton_hash, target_word_id) -> int:
+    """Distinct existing sentences with this skeleton (same language)
+    containing a segment for `target_word_id`."""
+    return (
+        db.query(func.count(func.distinct(Sentence.id)))
+        .join(SentenceSegment, SentenceSegment.sentence_id == Sentence.id)
+        .filter(
+            Sentence.language_id == language_id,
+            Sentence.skeleton_hash == skeleton_hash,
+            SentenceSegment.base_word_id == target_word_id,
+        )
+        .scalar()
+        or 0
+    )
+
+
+def _skeleton_count_for_targets(db, *, language_id, skeleton_hash, target_word_ids, pending=()) -> int:
+    """Max repeat count over the distinct target base words. `pending`
+    holds (skeleton_hash, target_word_id) pairs already generated in
+    this batch but not yet persisted, so a single exercise cannot
+    overshoot the cap across its own rows."""
+    best = 0
+    for wid in target_word_ids:
+        count = _skeleton_repeat_count(
+            db, language_id=language_id, skeleton_hash=skeleton_hash,
+            target_word_id=wid,
+        )
+        count += sum(1 for h, w in pending if h == skeleton_hash and w == wid)
+        best = max(best, count)
+    return best
+
+
+def _top_skeletons_for_word(db, word_id, limit=5) -> list[dict]:
+    """The word's most-used skeletons as [{skeleton, count, skeleton_hash}]
+    (proactive generator hint). Skeleton text is reconstructed from a
+    representative sentence's target links (blanks + item targets); rows
+    without target markers reconstruct as the whole template, matching
+    their stored fallback hash."""
+    rows = (
+        db.query(Sentence.skeleton_hash, func.count(func.distinct(Sentence.id)))
+        .join(SentenceSegment, SentenceSegment.sentence_id == Sentence.id)
+        .filter(
+            Sentence.skeleton_hash.is_not(None),
+            SentenceSegment.base_word_id == word_id,
+        )
+        .group_by(Sentence.skeleton_hash)
+        .order_by(func.count(func.distinct(Sentence.id)).desc(), Sentence.skeleton_hash)
+        .limit(limit)
+        .all()
+    )
+    result: list[dict] = []
+    for skeleton_hash, count in rows:
+        rep = (
+            db.query(Sentence.id)
+            .join(SentenceSegment, SentenceSegment.sentence_id == Sentence.id)
+            .filter(
+                Sentence.skeleton_hash == skeleton_hash,
+                SentenceSegment.base_word_id == word_id,
+            )
+            .order_by(Sentence.id)
+            .first()
+        )
+        if rep is None:
+            continue
+        seg_rows = (
+            db.query(SentenceSegment)
+            .filter_by(sentence_id=rep[0])
+            .order_by(SentenceSegment.position)
+            .all()
+        )
+        seg_ids = [s.id for s in seg_rows]
+        target_ids: set = set()
+        if seg_ids:
+            for (sid,) in db.query(ExerciseTableCellBlank.sentence_segment_id).filter(
+                ExerciseTableCellBlank.sentence_segment_id.in_(seg_ids)
+            ).all():
+                target_ids.add(sid)
+            for (sid,) in db.query(ExerciseItem.target_segment_id).filter(
+                ExerciseItem.target_segment_id.in_(seg_ids)
+            ).all():
+                if sid is not None:
+                    target_ids.add(sid)
+        text = skeleton_text_for_segments([
+            {"text": s.text, "is_target": s.id in target_ids}
+            for s in seg_rows
+        ])
+        result.append({"skeleton": text, "count": int(count), "skeleton_hash": skeleton_hash})
+    return result
+
+
 def _resolve_sentence_segments(
     db,
     *,
@@ -443,11 +564,15 @@ def _resolve_sentence_segments(
     expected_targets: list[dict],
     sentence_generator=None,
     row_label: str | None = None,
+    skeleton_attempt: int = 0,
 ) -> list[dict]:
     """Segments for one cell sentence: generative when provided (validated
     against the required target tokens), else deterministic blueprint-frame
     substitution."""
     if sentence_generator is not None:
+        seed = f"{word.text}|{rule.id}|{row_label}|{kind}"
+        if skeleton_attempt > 0:
+            seed += f"|retry={skeleton_attempt}"
         generated = sentence_generator({
             "kind": kind,
             "word_text": word.text,
@@ -464,8 +589,10 @@ def _resolve_sentence_segments(
                 for t in expected_targets
             ],
             "row_label": row_label,
-            "variation": _variation_for(f"{word.text}|{rule.id}|{row_label}|{kind}"),
+            "variation": _variation_for(seed),
             "blueprint_text": blueprint.get("blueprint") or "",
+            "avoid_skeletons": _top_skeletons_for_word(db, word.id) if db is not None else [],
+            "skeleton_attempt": skeleton_attempt,
         })
         if not isinstance(generated, dict):
             raise ValueError("sentence generator must return a dict")
@@ -478,6 +605,51 @@ def _resolve_sentence_segments(
             "and no sentence generator was provided"
         )
     return _fallback_sentence_segments(blueprint_segments, expected_targets)
+
+
+def _generate_cell_segments_with_cap(
+    db,
+    *,
+    word,
+    rule,
+    kind: str,
+    blueprint: dict,
+    row_index: int,
+    row_label: str | None,
+    expected_targets: list[dict],
+    sentence_generator=None,
+    pending=(),
+) -> list[dict]:
+    """Generate -> normalize -> compute skeleton -> count, re-asking the
+    generator (with a bumped variation seed) while the skeleton is at or
+    over the per-target-word cap. Raises ValueError mentioning word,
+    skeleton, count and cap once retries are exhausted — checked before
+    any persist, so no insert-then-delete."""
+    target_word_ids = _target_word_ids(expected_targets, word.id)
+    last_hash = ""
+    last_text = ""
+    last_count = 0
+    for attempt in range(SKELETON_MAX_RETRIES + 1):
+        segments = _resolve_sentence_segments(
+            db,
+            word=word, rule=rule, kind=kind, blueprint=blueprint,
+            row_index=row_index, expected_targets=expected_targets,
+            sentence_generator=sentence_generator, row_label=row_label,
+            skeleton_attempt=attempt,
+        )
+        last_hash = skeleton_hash_for_segments(segments)
+        last_text = skeleton_text_for_segments(segments)
+        last_count = _skeleton_count_for_targets(
+            db, language_id=word.language_id, skeleton_hash=last_hash,
+            target_word_ids=target_word_ids, pending=pending,
+        )
+        if last_count < SKELETON_REPEAT_CAP:
+            return segments
+    raise ValueError(
+        f"skeleton repeat cap exceeded for word {word.text!r}: "
+        f"skeleton {last_text!r} ({last_hash}) already used {last_count} "
+        f"time(s) for this target word, cap is {SKELETON_REPEAT_CAP}"
+    )
 
 
 def _persist_cell_sentence(
@@ -493,14 +665,22 @@ def _persist_cell_sentence(
     cell_id,
     sentence_generator=None,
     stub_classifier=None,
+    pre_generated_segments: list[dict] | None = None,
 ) -> tuple[int, list[str]]:
-    """Persist one cell's sentence + blank links. Returns (1, stub_word_ids)."""
-    segments = _resolve_sentence_segments(
-        db,
-        word=word, rule=rule, kind=kind, blueprint=blueprint,
-        row_index=row_index, expected_targets=expected_targets,
-        sentence_generator=sentence_generator, row_label=row_label,
-    )
+    """Persist one cell's sentence + blank links. Returns (1, stub_word_ids).
+
+    `pre_generated_segments` (already cap-checked by the caller) skips
+    generation entirely."""
+    if pre_generated_segments is not None:
+        segments = pre_generated_segments
+    else:
+        segments = _generate_cell_segments_with_cap(
+            db,
+            word=word, rule=rule, kind=kind, blueprint=blueprint,
+            row_index=row_index, row_label=row_label,
+            expected_targets=expected_targets,
+            sentence_generator=sentence_generator,
+        )
     sentence, rows, stub_ids = persist_sentence(
         db,
         language_id=word.language_id,
@@ -532,9 +712,14 @@ def _axis_key(axis) -> tuple:
 def _db_table_signature(db: Session, exercise_id) -> tuple:
     """Ordered semantic signature of a stored table-family exercise:
     per cell (row axis key, column axis key, value, parts as
-    (part_index, role, value, options)). Modes/sentences/hashes are
-    deliberately excluded — historical hash drift must not duplicate
-    semantically identical drafts (verified live 2026-12-26)."""
+    (part_index, role, value, options), sentence skeleton_hash).
+    Modes/content hashes are deliberately excluded — historical hash
+    drift must not duplicate semantically identical drafts (verified
+    live 2026-12-26). The per-cell skeleton hash IS included: two
+    exercises whose cell sentences differ only in frame are distinct
+    exercises by design, and identical skeletons must still reuse.
+    Cells without a sentence (or with an un-backfilled NULL hash)
+    carry None."""
     axes = {
         a.id: a for a in db.query(ExerciseAxis).filter_by(exercise_id=exercise_id).all()
     }
@@ -560,6 +745,16 @@ def _db_table_signature(db: Session, exercise_id) -> tuple:
                 .all()
             ):
                 options_by_part.setdefault(opt.cell_part_id, []).append(opt.text)
+    skeleton_by_cell: dict = {}
+    if cells:
+        cell_ids = [c.id for c in cells]
+        for cell_id, skeleton_hash in (
+            db.query(ExerciseTableCellSentence.cell_id, Sentence.skeleton_hash)
+            .join(Sentence, Sentence.id == ExerciseTableCellSentence.sentence_id)
+            .filter(ExerciseTableCellSentence.cell_id.in_(cell_ids))
+            .all()
+        ):
+            skeleton_by_cell[cell_id] = skeleton_hash
     return tuple(
         (
             _axis_key(axes[c.row_axis_id]),
@@ -569,6 +764,7 @@ def _db_table_signature(db: Session, exercise_id) -> tuple:
                 (p.part_index, p.role, p.value, tuple(options_by_part.get(p.id, ())))
                 for p in parts_by_cell.get(c.id, [])
             ),
+            skeleton_by_cell.get(c.id),
         )
         for c in cells
     )
@@ -577,14 +773,37 @@ def _db_table_signature(db: Session, exercise_id) -> tuple:
 def _find_identical_table_exercise(db: Session, rule_id, kind, step_id, signature: tuple):
     """Existing exercise (rule, kind, step) with identical table signature,
     or None. Second-chance reuse after a content_hash miss, so hash drift
-    across code versions reuses instead of duplicating."""
+    across code versions reuses instead of duplicating.
+
+    Every signature from _resolved_table_signature carries the target word
+    as its column key on every cell, so a matching stored exercise must
+    have that word on a column axis. Pre-filtering candidates by that
+    axis avoids computing a full DB signature for every exercise in the
+    (rule, kind, step) bucket — other words' exercises can never match,
+    and the bucket grows with every processed word (Session 18 finding 3:
+    this scan, not stub classification, dominated Step E wall time)."""
     if not signature:
         return None
-    for existing in (
-        db.query(Exercise)
-        .filter_by(grammar_rule_id=rule_id, kind=kind, scenario_step_id=step_id)
-        .all()
-    ):
+    candidates = db.query(Exercise).filter_by(
+        grammar_rule_id=rule_id, kind=kind, scenario_step_id=step_id
+    )
+    column_keys = {cell[1] for cell in signature}
+    if len(column_keys) == 1:
+        (key_type, key_value), = column_keys
+        if key_type == "word":
+            try:
+                word_id = uuid.UUID(str(key_value))
+            except (ValueError, AttributeError, TypeError):
+                word_id = None
+            if word_id is not None:
+                candidates = candidates.filter(
+                    Exercise.id.in_(
+                        db.query(ExerciseAxis.exercise_id).filter_by(
+                            base_word_id=word_id
+                        )
+                    )
+                )
+    for existing in candidates.all():
         if _db_table_signature(db, existing.id) == signature:
             return existing
     return None
@@ -593,12 +812,19 @@ def _find_identical_table_exercise(db: Session, rule_id, kind, step_id, signatur
 def _resolved_table_signature(word, cell_specs) -> tuple:
     """In-memory signature matching _db_table_signature. cell_specs:
     [(row_key, value, [(part_index, role, value, options), ...]), ...]
-    in row order; the single column axis is always this word."""
+    in row order; the single column axis is always this word. An
+    optional 4th element per spec carries the cell sentence's
+    skeleton_hash (None when the cell takes no sentence)."""
     column_key = ("word", str(word.id))
-    return tuple(
-        (row_key, column_key, value, tuple(parts))
-        for row_key, value, parts in cell_specs
-    )
+    out = []
+    for spec in cell_specs:
+        if len(spec) == 4:
+            row_key, value, parts, skeleton_hash = spec
+        else:
+            row_key, value, parts = spec
+            skeleton_hash = None
+        out.append((row_key, column_key, value, tuple(parts), skeleton_hash))
+    return tuple(out)
 
 
 def _write_compound_exercise(db, word, rule, blueprint, *, step_id, template_row, sentence_generator=None, stub_classifier=None) -> dict:
@@ -1182,14 +1408,61 @@ def _write_sentence_table_exercise(
             [(row, parts) for row, parts, _f in resolved_rows], rule
         )
 
-    content = {
-        "kind": kind,
-        "grammar_rule_id": str(rule.id),
-        "scenario_step_id": str(step_id),
-        "base_word_id": str(word.id),
-        "word_text": word.text,
-        "rows": [
+    # Sentence-bearing rows are generated BEFORE the reuse checks (in
+    # memory only) so each row's skeleton_hash can enter both the
+    # content hash and the identical-exercise signature: a different
+    # frame for the same (word, rule, step, parts) is a distinct
+    # exercise, while an identical frame still reuses. Reuse is checked
+    # before the per-word skeleton cap — reusing persists nothing, so
+    # the cap must not block it; the cap only gates creation. On a cap
+    # hit the whole batch regenerates with a bumped attempt seed.
+    _bp_table_early = ((blueprint.get("example") or {}).get("table") or {})
+
+    def _targets_for(parts):
+        return [
             {
+                "part_index": p["part_index"],
+                "text": p["value"],
+                "role": p["role"],
+                "mode": p.get("mode"),
+                "source_kind": p.get("source_kind"),
+                "base_word": p["_word"].text if p["_word"] is not None else None,
+                "base_word_id": p["_word"].id if p["_word"] is not None else None,
+                "word_form_id": p["_form"].id if p["_form"] else None,
+            }
+            for p in parts
+        ]
+
+    _row_needs_sentence = [
+        sentence_generator is not None
+        or _blueprint_slot_sentence(blueprint, _bp_table_early, row_index)
+        for row_index in resolved_row_indexes
+    ]
+    _has_sentences = any(_row_needs_sentence)
+    pre_generated: list[list[dict] | None] = [None] * len(resolved_rows)
+    content_hash = None
+    for attempt in range(SKELETON_MAX_RETRIES + 1):
+        _generated: list[list[dict] | None] = []
+        _hashes: list[str | None] = []
+        for (row, parts, _f), row_index, needs in zip(
+            resolved_rows, resolved_row_indexes, _row_needs_sentence
+        ):
+            if not needs:
+                _generated.append(None)
+                _hashes.append(None)
+                continue
+            segs = _resolve_sentence_segments(
+                db,
+                word=word, rule=rule, kind=kind, blueprint=blueprint,
+                row_index=row_index, expected_targets=_targets_for(parts),
+                sentence_generator=sentence_generator, row_label=row.label,
+                skeleton_attempt=attempt,
+            )
+            _generated.append(segs)
+            _hashes.append(skeleton_hash_for_segments(segs))
+
+        def _content_row(row, parts, skeleton_hash):
+            entry = {
                 "grammar_rule_row_id": str(row.id),
                 "label": row.label,
                 "value": " ".join(p["value"] for p in parts),
@@ -1198,49 +1471,91 @@ def _write_sentence_table_exercise(
                     for p in parts
                 ],
             }
-            for row, parts, _f in resolved_rows
-        ],
-    }
-    # source_kind persisted on parts but intentionally not hashed (see
-    # _write_compound_exercise note: hash changes duplicate live drafts).
-    content_hash = compute_content_hash(content)
-    existing = (
-        db.query(Exercise)
-        .filter_by(grammar_rule_id=rule.id, kind=kind, content_hash=content_hash)
-        .one_or_none()
-    )
-    if existing is not None:
-        return {
-            "created": False,
-            "exercise_id": str(existing.id),
-            "status": existing.status,
-            "content_hash": content_hash,
-            "cells": len(resolved_rows),
+            if _has_sentences:
+                entry["skeleton_hash"] = skeleton_hash
+            return entry
+
+        content = {
+            "kind": kind,
+            "grammar_rule_id": str(rule.id),
+            "scenario_step_id": str(step_id),
+            "base_word_id": str(word.id),
+            "word_text": word.text,
+            "rows": [
+                _content_row(row, parts, h)
+                for (row, parts, _f), h in zip(resolved_rows, _hashes)
+            ],
         }
-    identical = _find_identical_table_exercise(
-        db, rule.id, kind, step_id,
-        _resolved_table_signature(word, [
-            (
-                ("label", word.text)
-                if _example_row_filtered and (row.label or "").casefold() != word.text.casefold()
-                else ("row", str(row.id)),
-                " ".join(p["value"] for p in parts),
-                [
-                    (p["part_index"], p["role"], p["value"], tuple(p.get("_options") or ()))
-                    for p in parts
-                ],
+        # source_kind persisted on parts but intentionally not hashed (see
+        # _write_compound_exercise note: hash changes duplicate live drafts).
+        attempt_hash = compute_content_hash(content)
+        existing = (
+            db.query(Exercise)
+            .filter_by(grammar_rule_id=rule.id, kind=kind, content_hash=attempt_hash)
+            .one_or_none()
+        )
+        if existing is not None:
+            return {
+                "created": False,
+                "exercise_id": str(existing.id),
+                "status": existing.status,
+                "content_hash": attempt_hash,
+                "cells": len(resolved_rows),
+            }
+        identical = _find_identical_table_exercise(
+            db, rule.id, kind, step_id,
+            _resolved_table_signature(word, [
+                (
+                    ("label", word.text)
+                    if _example_row_filtered and (row.label or "").casefold() != word.text.casefold()
+                    else ("row", str(row.id)),
+                    " ".join(p["value"] for p in parts),
+                    [
+                        (p["part_index"], p["role"], p["value"], tuple(p.get("_options") or ()))
+                        for p in parts
+                    ],
+                    h,
+                )
+                for (row, parts, _f), h in zip(resolved_rows, _hashes)
+            ]),
+        )
+        if identical is not None:
+            return {
+                "created": False,
+                "exercise_id": str(identical.id),
+                "status": identical.status,
+                "content_hash": identical.content_hash,
+                "cells": len(resolved_rows),
+            }
+
+        violation = None
+        _seen_pending: list = []
+        for idx, ((row, parts, _f), needs, h) in enumerate(
+            zip(resolved_rows, _row_needs_sentence, _hashes)
+        ):
+            if not needs or h is None:
+                continue
+            target_ids = _target_word_ids(_targets_for(parts), word.id)
+            count = _skeleton_count_for_targets(
+                db, language_id=word.language_id, skeleton_hash=h,
+                target_word_ids=target_ids, pending=tuple(_seen_pending),
             )
-            for row, parts, _f in resolved_rows
-        ]),
-    )
-    if identical is not None:
-        return {
-            "created": False,
-            "exercise_id": str(identical.id),
-            "status": identical.status,
-            "content_hash": identical.content_hash,
-            "cells": len(resolved_rows),
-        }
+            if count >= SKELETON_REPEAT_CAP:
+                violation = (h, skeleton_text_for_segments(_generated[idx]), count)
+                break
+            for wid in target_ids:
+                _seen_pending.append((h, wid))
+        if violation is None:
+            content_hash = attempt_hash
+            pre_generated = _generated
+            break
+        if attempt >= SKELETON_MAX_RETRIES:
+            h, text, count = violation
+            raise ValueError(
+                f"skeleton repeat cap exceeded for word {word.text!r}: "
+                f"skeleton {text!r} ({h}) already used {count} time(s) "
+                f"for this target word, cap is {SKELETON_REPEAT_CAP}"
+            )
 
     max_position = (
         db.query(Exercise.position)
@@ -1283,7 +1598,7 @@ def _write_sentence_table_exercise(
         db.add(column_axis)
         db.flush()
         bp_table = ((blueprint.get("example") or {}).get("table") or {})
-        for axis, (row, parts, main_form), row_index in zip(row_axes, resolved_rows, resolved_row_indexes):
+        for _pos, (axis, (row, parts, main_form), row_index) in enumerate(zip(row_axes, resolved_rows, resolved_row_indexes)):
             cell = ExerciseTableCell(
                 exercise_id=exercise.id,
                 row_axis_id=axis.id,
@@ -1332,6 +1647,7 @@ def _write_sentence_table_exercise(
                     row_index=row_index, row_label=row.label,
                     expected_targets=expected_targets, cell_id=cell.id,
                     sentence_generator=sentence_generator, stub_classifier=stub_classifier,
+                    pre_generated_segments=pre_generated[_pos],
                 )
                 sentences_created += created_count
                 stub_ids.extend(created_stubs)
@@ -1410,6 +1726,148 @@ def _form_for_text(db: Session, word: BaseWord, text: str):
         .first()
     )
     return None, other
+
+
+def _item_dedupe_key(content: dict) -> str:
+    """Content hash ignoring scenario_step_id (P2): identical item-kind
+    content generated for two different steps is one exercise, not a
+    per-step duplicate. The stored content_hash still includes the
+    step (fan-out semantics for the primary key); this key only drives
+    the second-chance reuse check in _find_identical_item_exercise."""
+    stripped = {k: v for k, v in content.items() if k != "scenario_step_id"}
+    return compute_content_hash(stripped)
+
+
+def _stored_item_dedupe_key(db: Session, exercise: Exercise) -> str | None:
+    """Reconstruct _item_dedupe_key's preimage from a stored item
+    exercise's rows (mirrors the content dicts built in
+    _write_item_exercise kind by kind), or None if not reconstructible."""
+    kind = exercise.kind
+    base: dict = {"kind": kind, "grammar_rule_id": str(exercise.grammar_rule_id)}
+    if kind == "translationMatch":
+        pairs = (
+            db.query(ExercisePair)
+            .filter_by(exercise_id=exercise.id)
+            .order_by(ExercisePair.position)
+            .all()
+        )
+        if not pairs:
+            return None
+        base["base_word_id"] = str(pairs[0].base_word_id)
+        base["pairs"] = [
+            {"word": p.word_snapshot, "translation": p.translation_snapshot} for p in pairs
+        ]
+        return _item_dedupe_key(base)
+
+    items = (
+        db.query(ExerciseItem)
+        .filter_by(exercise_id=exercise.id)
+        .order_by(ExerciseItem.position)
+        .all()
+    )
+    if not items:
+        return None
+
+    def _options(item):
+        return [
+            o.text
+            for o in db.query(ExerciseItemOption)
+            .filter_by(item_id=item.id)
+            .order_by(ExerciseItemOption.position)
+            .all()
+        ]
+
+    def _target_word_id(item):
+        seg = db.get(SentenceSegment, item.target_segment_id) if item.target_segment_id else None
+        return str(seg.base_word_id) if seg else None
+
+    if kind in ("translationSpelling", "translationChoice"):
+        if items[0].prompt_base_word_id is None:
+            return None
+        base["base_word_id"] = str(items[0].prompt_base_word_id)
+        base["items"] = [
+            {
+                "prompt_text": item.prompt_text,
+                "answer_text": item.answer_text,
+                "options": _options(item),
+            }
+            for item in items
+        ]
+    elif kind == "sentenceGapChoice":
+        sentence = db.get(Sentence, items[0].prompt_sentence_id)
+        word_id = _target_word_id(items[0])
+        if sentence is None or word_id is None:
+            return None
+        base["base_word_id"] = word_id
+        base["sentence"] = sentence.template
+        base["options"] = _options(items[0])
+    elif kind == "sentenceGapLetters":
+        sentence = db.get(Sentence, items[0].prompt_sentence_id)
+        word_id = _target_word_id(items[0])
+        if sentence is None or word_id is None:
+            return None
+        base["base_word_id"] = word_id
+        base["sentence"] = sentence.template
+        base["answer_text"] = items[0].answer_text
+    elif kind == "correctError":
+        sentence = db.get(Sentence, items[0].correct_sentence_id)
+        word_id = _target_word_id(items[0])
+        if sentence is None or word_id is None:
+            return None
+        base["base_word_id"] = word_id
+        base["sentence"] = sentence.template
+        base["wrong_sentences"] = [
+            o.text
+            for o in db.query(ExerciseItemOption)
+            .filter_by(item_id=items[0].id)
+            .order_by(ExerciseItemOption.position)
+            .all()
+            if o.sentence_id is None
+        ]
+    else:
+        return None
+    return _item_dedupe_key(base)
+
+
+def _find_identical_item_exercise(db: Session, word, rule, kind, dedupe_key: str):
+    """Existing item exercise (rule, kind, any step) linked to `word`
+    whose reconstructed step-ignoring content matches, or None.
+    Second-chance reuse after the content_hash miss, mirroring
+    _find_identical_table_exercise for the table family."""
+    if not dedupe_key:
+        return None
+    linked_ids: set = set()
+    linked_ids.update(
+        row[0]
+        for row in db.query(ExercisePair.exercise_id)
+        .filter_by(base_word_id=word.id)
+        .all()
+    )
+    linked_ids.update(
+        row[0]
+        for row in db.query(ExerciseItem.exercise_id)
+        .filter(ExerciseItem.prompt_base_word_id == word.id)
+        .all()
+    )
+    linked_ids.update(
+        row[0]
+        for row in db.query(ExerciseItem.exercise_id)
+        .join(SentenceSegment, SentenceSegment.id == ExerciseItem.target_segment_id)
+        .filter(SentenceSegment.base_word_id == word.id)
+        .all()
+    )
+    if not linked_ids:
+        return None
+    candidates = (
+        db.query(Exercise)
+        .filter_by(grammar_rule_id=rule.id, kind=kind)
+        .filter(Exercise.id.in_(linked_ids))
+        .all()
+    )
+    for existing in candidates:
+        if _stored_item_dedupe_key(db, existing) == dedupe_key:
+            return existing
+    return None
 
 
 def _write_item_exercise(
@@ -1547,18 +2005,52 @@ def _write_item_exercise(
             "base_word_id": word.id,
             "word_form_id": target_form.id if target_form else None,
         }]
-        generated = sentence_generator({
-            "kind": kind,
-            "word_text": word.text,
-            "rule_name": rule.name,
-            "target_text": word.text,
-            "targets": [{"part_index": 0, "text": word.text, "base_word": word.text}],
-            "variation": _variation_for(f"{word.text}|{rule.id}|{kind}"),
-            "blueprint_text": blueprint.get("blueprint") or "",
-        })
-        if not isinstance(generated, dict):
-            raise ValueError("sentence generator must return a dict")
-        segments = _normalize_generated_segments(generated.get("segments"), expected_targets)
+        # Generate -> normalize -> skeleton -> count, re-asking with a
+        # bumped variation seed while the skeleton is at/over the
+        # per-target-word cap; checked before any persist_sentence call
+        # in all three branches below.
+        generated = None
+        segments = None
+        _last_hash = ""
+        _last_text = ""
+        _last_count = 0
+        for attempt in range(SKELETON_MAX_RETRIES + 1):
+            seed = f"{word.text}|{rule.id}|{kind}"
+            if attempt > 0:
+                seed += f"|retry={attempt}"
+            candidate = sentence_generator({
+                "kind": kind,
+                "word_text": word.text,
+                "rule_name": rule.name,
+                "target_text": word.text,
+                "targets": [{"part_index": 0, "text": word.text, "base_word": word.text}],
+                "variation": _variation_for(seed),
+                "blueprint_text": blueprint.get("blueprint") or "",
+                "avoid_skeletons": _top_skeletons_for_word(db, word.id),
+                "skeleton_attempt": attempt,
+            })
+            if not isinstance(candidate, dict):
+                raise ValueError("sentence generator must return a dict")
+            cand_segments = _normalize_generated_segments(
+                candidate.get("segments"), expected_targets
+            )
+            _last_hash = skeleton_hash_for_segments(cand_segments)
+            _last_text = skeleton_text_for_segments(cand_segments)
+            _last_count = _skeleton_count_for_targets(
+                db, language_id=word.language_id, skeleton_hash=_last_hash,
+                target_word_ids=_target_word_ids(expected_targets, word.id),
+            )
+            if _last_count < SKELETON_REPEAT_CAP:
+                generated = candidate
+                segments = cand_segments
+                break
+        if generated is None or segments is None:
+            raise ValueError(
+                f"skeleton repeat cap exceeded for word {word.text!r}: "
+                f"skeleton {_last_text!r} ({_last_hash}) already used "
+                f"{_last_count} time(s) for this target word, "
+                f"cap is {SKELETON_REPEAT_CAP}"
+            )
         target_positions = [i for i, s in enumerate(segments) if s.get("is_target")]
         if kind == "sentenceGapChoice":
             options = [str(o).strip() for o in (generated.get("options") or [])]
@@ -1696,6 +2188,21 @@ def _write_item_exercise(
             "exercise_id": str(existing.id),
             "status": existing.status,
             "content_hash": content_hash,
+            "cells": 0,
+        }
+    # P2 second chance: identical content under a different step reuses
+    # (translation kinds duplicated per step otherwise). Rollback drops
+    # any sentence persisted above for this call.
+    identical_item = _find_identical_item_exercise(
+        db, word, rule, kind, _item_dedupe_key(content)
+    )
+    if identical_item is not None:
+        db.rollback()
+        return {
+            "created": False,
+            "exercise_id": str(identical_item.id),
+            "status": identical_item.status,
+            "content_hash": identical_item.content_hash,
             "cells": 0,
         }
 

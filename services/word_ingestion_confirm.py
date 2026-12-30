@@ -158,6 +158,32 @@ def confirm_word(
         details["suitability_review"] = _suitability_review(
             db, lemma_text, suitability_choices
         )
+    # Completion-gap warnings (report only; bands are never re-rolled):
+    # a full word whose accepted triples include no form-bearing rule
+    # will carry 0 paradigm forms, and one accepted only for
+    # wordTransformation triples may produce no approvable exercises.
+    # Surface both at confirm instead of at marker recompute time.
+    chosen_review = (details.get("suitability_review") or {}).get("chosen") or []
+    completion_gaps: list[str] = []
+    if mode == "full" and chosen_review:
+        chosen_rule_ids = set()
+        for entry in chosen_review:
+            try:
+                chosen_rule_ids.add(uuid.UUID(str(entry.get("grammar_rule_id"))))
+            except (TypeError, ValueError):
+                continue
+        has_form_bearing_rule = (
+            db.query(GrammarRuleRow.id)
+            .filter(GrammarRuleRow.grammar_rule_id.in_(chosen_rule_ids))
+            .first()
+            is not None
+        )
+        if not has_form_bearing_rule:
+            completion_gaps.append("no_form_bearing_rule_accepted")
+        if all(entry.get("kind") == "wordTransformation" for entry in chosen_review):
+            completion_gaps.append("only_word_transformation_accepts")
+    if completion_gaps:
+        details["completion_gaps"] = completion_gaps
     missing: list[str] = []
 
     has_translation = (
@@ -329,6 +355,7 @@ def confirm_word(
         "grammar_rule_name": rule_name,
         "translation": details.get("translation"),
         "suitability_review": details.get("suitability_review"),
+        "completion_gaps": details.get("completion_gaps", []),
         "task_id": str(task.id) if task else None,
         "task_status": details.get("task_status") or (task.status if task else None),
         "details": details,

@@ -128,6 +128,65 @@ class TestClassifyWord:
         assert "specific sense" not in seen["is_noun"]["instructions"]
         assert "specific sense" not in seen["in_target_language"]["instructions"]
 
+    def test_stub_classifier_caches_verdict_per_lemma_and_context(
+        self, db_session, language_es, language_en, categories, monkeypatch
+    ):
+        """Session 16 finding 3 (applied): repeated stub classification of
+        the same unknown token with the same reason/suggestion context
+        within one classifier instance reuses the first verdict instead of
+        re-paying a decider call; a different context is a new call, and a
+        failed call is not cached (the next call retries)."""
+        import services.word_classification as wc
+
+        calls = []
+
+        def fake_classify(db, lemma, **kw):
+            calls.append((lemma, kw.get("context_sentence")))
+            return {
+                "primary_slug": "noun",
+                "status": "confident",
+                "candidates": [{"slug": "noun", "probability": 0.97}],
+                "language_check": {"status": "target"},
+            }
+
+        monkeypatch.setattr(wc, "classify_word", fake_classify)
+        classify = wc.make_stub_classifier(
+            db_session, language_es.id, language_en.id
+        )
+
+        first = classify("mesa", "test sentence", "noun")
+        second = classify("mesa", "test sentence", "noun")
+        assert calls == [("mesa", "test sentence (profile/generator suggestion: noun)")]
+        assert second == first and second is not first
+        # Mutating a returned report must not poison the cached verdict.
+        first["candidates"].append({"slug": "verb", "probability": 0.01})
+        third = classify("mesa", "test sentence", "noun")
+        assert third["candidates"] == [{"slug": "noun", "probability": 0.97}]
+        assert len(calls) == 1
+
+        # A different suggestion is a different context: new decider call.
+        classify("mesa", "test sentence", "verb")
+        assert len(calls) == 2
+
+        # Failures are not cached: the next identical call retries.
+        attempts = {"n": 0}
+
+        def flaky_classify(db, lemma, **kw):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("decider down")
+            return {"primary_slug": "noun", "status": "confident"}
+
+        monkeypatch.setattr(wc, "classify_word", flaky_classify)
+        classify2 = wc.make_stub_classifier(
+            db_session, language_es.id, language_en.id
+        )
+        with pytest.raises(RuntimeError):
+            classify2("silla", "test sentence", None)
+        assert classify2("silla", "test sentence", None)["primary_slug"] == "noun"
+        assert classify2("silla", "test sentence", None)["primary_slug"] == "noun"
+        assert attempts["n"] == 2
+
     def test_uncertain_language(self, db_session, language_es, language_en, categories):
         from services.word_classification import classify_word
 

@@ -283,6 +283,71 @@ class TestRunEvents:
         classify_events = [d for _, d in events if d.get("reused")]
         assert classify_events and classify_events[0]["stage"] == "classify"
 
+    def test_review_stored_stub_reclassifies_on_gloss_retry(
+        self, db_session, language_es, language_en, word_category
+    ):
+        """A stored non-confident verdict must not be reused verbatim
+        when the caller retries with gloss/context (batch 2: gloss
+        retries on calma/camino reproduced identical probabilities
+        because the stored report short-circuited the decider). The
+        fresh decider call (with the gloss) decides."""
+        cats = _seed_categories(db_session)
+        stored = {
+            "primary_slug": "noun", "status": "review",
+            "candidates": [{"slug": "noun", "probability": 0.6}],
+            "primary": {"slug": "noun"}, "top_probability": 0.6,
+            "margin": 0.05, "language_check": {"status": "target"},
+        }
+        self._stub_word(db_session, language_es, cats, classification=stored)
+        calls = []
+        base_decider = fake_decider({"is_article": 0.99, "in_target_language": 0.99})
+
+        def recording(state, questions):
+            calls.append((state, questions))
+            return base_decider(state, questions)
+
+        events = _events(
+            db_session,
+            {"text": "correr", "language_id": language_es.id,
+             "native_language_id": language_en.id, "gloss": "to run (verb)"},
+            lemmatize=lambda text: text,
+            decider=recording,
+        )
+        assert calls, "decider must run on a gloss retry of a review stub"
+        assert events[-1][1]["route"] == "light"
+        assert events[-1][1]["classification"]["primary_slug"] == "article"
+        assert events[-1][1]["classification"]["status"] == "confident"
+        assert not [d for _, d in events if d.get("reused")]
+
+    def test_review_stored_stub_reused_without_context_retry(
+        self, db_session, language_es, language_en, word_category
+    ):
+        """Without gloss/context the stored verdict stays authoritative
+        (it was made in sentence context at stub creation): no second
+        decider run on a bare-lemma retry."""
+        cats = _seed_categories(db_session)
+        stored = {
+            "primary_slug": "article", "status": "review",
+            "candidates": [{"slug": "article", "probability": 0.6}],
+            "primary": {"slug": "article"}, "top_probability": 0.6,
+            "margin": 0.05, "language_check": {"status": "target"},
+        }
+        self._stub_word(db_session, language_es, cats, classification=stored)
+
+        def boom(state, questions):
+            raise AssertionError("decider must not run without a context retry")
+
+        events = _events(
+            db_session,
+            {"text": "correr", "language_id": language_es.id,
+             "native_language_id": language_en.id},
+            lemmatize=lambda text: text,
+            decider=boom,
+        )
+        classify_events = [d for _, d in events if d.get("reused")]
+        assert classify_events and classify_events[0]["stage"] == "classify"
+        assert events[-1][1]["classification"]["primary_slug"] == "article"
+
     def test_legacy_stub_without_stored_classification_reclassifies(
         self, db_session, language_es, language_en, word_category
     ):
