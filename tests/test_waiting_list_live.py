@@ -43,6 +43,7 @@ SUPABASE_WAITING_LIST_MIGRATIONS = (
     REPO_ROOT / "supabase/migrations/20261224000002_signup_waiting_list_entry.sql",
     REPO_ROOT / "supabase/migrations/20261224000003_waiting_list_signup_origin_guard.sql",
     REPO_ROOT / "supabase/migrations/20261229000001_waiting_list_double_opt_in_rpcs.sql",
+    REPO_ROOT / "supabase/migrations/20261230000001_revoke_anon_waiting_list_signup.sql",
 )
 
 READ_POLICY = "memo_tables_read_admin_waiting_list_entries"
@@ -272,10 +273,10 @@ def _rate_limit_as_service_role(
         ).one()
 
 
-def _signup_as_anon_omitting_first_name(engine, email, privacy_version):
-    """Call the RPC as `anon` via the `p_first_name` DEFAULT, not an explicit NULL."""
+def _signup_as_service_role_omitting_first_name(engine, email, privacy_version):
+    """Call as `service_role` via `p_first_name` DEFAULT, not an explicit NULL."""
     with engine.begin() as connection:
-        connection.execute(text("set local role anon"))
+        connection.execute(text("set local role service_role"))
         return connection.execute(
             text(
                 "select id, status from public.signup_waiting_list_entry("
@@ -411,7 +412,7 @@ class TestSchemaAndPolicies:
                     {"privilege": privilege},
                 ).scalar_one()
 
-    def test_signup_rpc_is_granted_to_anon_and_service_role_only(
+    def test_signup_rpc_is_granted_to_service_role_only(
         self, waiting_list_engine
     ):
         with waiting_list_engine.connect() as connection:
@@ -430,7 +431,7 @@ class TestSchemaAndPolicies:
                 {"signature": FUNCTION_SIGNATURE},
             ).one()
 
-        assert anon_granted
+        assert not anon_granted
         assert not authenticated_granted
         assert service_role_granted
         assert not public_granted
@@ -507,9 +508,21 @@ class TestAnonTableAccessDenied:
         assert "permission denied" in str(error.value).lower()
 
 
-class TestSignupRpcAsAnon:
+class TestSignupRpcAnonPermission:
+    def test_anon_cannot_call_signup_rpc_or_create_entry(self, waiting_list_engine):
+        with pytest.raises(DBAPIError) as error:
+            _signup_as_anon(
+                waiting_list_engine,
+                SignupRequest("alice@example.com", "Alice", PRIVACY_V1, "a" * 64),
+            )
+
+        assert "permission denied" in str(error.value).lower()
+        assert _stored_entry(waiting_list_engine, "alice@example.com") is None
+
+
+class TestSignupRpcAsServiceRole:
     def test_first_signup_creates_pending_entry(self, waiting_list_engine):
-        entry_id, status = _signup_as_anon(
+        entry_id, status = _signup_as_service_role(
             waiting_list_engine,
             SignupRequest("Alice@Example.com", "  Alice  ", PRIVACY_V1, "a" * 64),
         )
@@ -535,7 +548,7 @@ class TestSignupRpcAsAnon:
         "first_name", [None, "", "   "], ids=["null", "empty", "blank"]
     )
     def test_blank_first_name_is_stored_as_null(self, waiting_list_engine, first_name):
-        _signup_as_anon(
+        _signup_as_service_role(
             waiting_list_engine,
             SignupRequest("bob@example.com", first_name, PRIVACY_V1),
         )
@@ -544,7 +557,7 @@ class TestSignupRpcAsAnon:
 
     def test_omitted_first_name_argument_is_stored_as_null(self, waiting_list_engine):
         # Exercises the p_first_name DEFAULT itself, not an explicit NULL.
-        _entry_id, status = _signup_as_anon_omitting_first_name(
+        _entry_id, status = _signup_as_service_role_omitting_first_name(
             waiting_list_engine, "bob@example.com", PRIVACY_V1
         )
 
@@ -554,7 +567,7 @@ class TestSignupRpcAsAnon:
     def test_duplicate_pending_signup_updates_fields_and_rotates_token(
         self, waiting_list_engine
     ):
-        entry_id, status = _signup_as_anon(
+        entry_id, status = _signup_as_service_role(
             waiting_list_engine,
             SignupRequest("alice@example.com", "Alice", PRIVACY_V1, "a" * 64),
         )
@@ -616,7 +629,7 @@ class TestSignupRpcAsAnon:
     def test_pending_signup_without_new_token_preserves_existing_token(
         self, waiting_list_engine
     ):
-        entry_id, _status = _signup_as_anon(
+        entry_id, _status = _signup_as_service_role(
             waiting_list_engine,
             SignupRequest("alice@example.com", "Alice", PRIVACY_V1, "a" * 64),
         )
@@ -635,7 +648,7 @@ class TestSignupRpcAsAnon:
         assert after["privacy_version"] == PRIVACY_V2
 
     def test_signup_after_admin_unsubscribe_resubscribes(self, waiting_list_engine):
-        entry_id, status = _signup_as_anon(
+        entry_id, status = _signup_as_service_role(
             waiting_list_engine,
             SignupRequest("alice@example.com", "Alice", PRIVACY_V1, "a" * 64),
         )
@@ -674,7 +687,7 @@ class TestSignupRpcAsAnon:
     def test_grandfathered_resubscribe_preserves_confirmed_at(
         self, waiting_list_engine
     ):
-        entry_id, _status = _signup_as_anon(
+        entry_id, _status = _signup_as_service_role(
             waiting_list_engine,
             SignupRequest("alice@example.com", "Alice", PRIVACY_V1, "a" * 64),
         )
@@ -732,7 +745,7 @@ class TestSignupRpcAsAnon:
     )
     def test_invalid_signup_input_is_rejected(self, waiting_list_engine, signup):
         with pytest.raises(DBAPIError) as error:
-            _signup_as_anon(waiting_list_engine, signup)
+            _signup_as_service_role(waiting_list_engine, signup)
 
         assert "invalid signup input" in str(error.value)
 
@@ -990,7 +1003,7 @@ class TestSignupOriginGuard:
 
 class TestAdminPolicyPath:
     def test_admin_claim_can_select_unsubscribe_and_insert(self, waiting_list_engine):
-        entry_id, _status = _signup_as_anon(
+        entry_id, _status = _signup_as_service_role(
             waiting_list_engine,
             SignupRequest("alice@example.com", "Alice", PRIVACY_V1),
         )
@@ -1027,7 +1040,7 @@ class TestAdminPolicyPath:
         assert stored["created_at"] == before["created_at"]
 
     def test_without_admin_claim_select_and_update_do_nothing(self, waiting_list_engine):
-        entry_id, _status = _signup_as_anon(
+        entry_id, _status = _signup_as_service_role(
             waiting_list_engine,
             SignupRequest("alice@example.com", "Alice", PRIVACY_V1),
         )
