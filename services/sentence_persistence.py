@@ -17,6 +17,7 @@ stub task stays `pending`/`needs_review` with `suggested_rule_id` set, so
 the later full run still picks it up.
 """
 
+import hashlib
 import uuid
 
 from sqlalchemy import func
@@ -31,6 +32,48 @@ from models.sentences import Sentence
 from models.word_categories import WordCategory
 
 _TRAILING_PUNCT = ".,:;!?()"
+
+_PLACEHOLDER = "{}"
+
+
+def _segment_field(seg, name, default=None):
+    if isinstance(seg, dict):
+        return seg.get(name, default)
+    return getattr(seg, name, default)
+
+
+def _segment_is_target(seg) -> bool:
+    """A segment is a target iff `is_target` is true or `part_index` is an
+    int >= 0 — the same rule the writer uses to derive blank links."""
+    if _segment_field(seg, "is_target"):
+        return True
+    part_index = _segment_field(seg, "part_index")
+    return (
+        isinstance(part_index, int)
+        and not isinstance(part_index, bool)
+        and part_index >= 0
+    )
+
+
+def skeleton_text_for_segments(segments) -> str:
+    """Normalized sentence skeleton: each target segment's text replaced
+    with `{}`, joined with single spaces, casefolded, whitespace collapsed,
+    trailing `.!?` stripped from the final string. Articles/adjectives/
+    verbs/adverbs stay in the skeleton — they are the variety axes.
+    Segments without target markings hash the whole template (fallback)."""
+    tokens = []
+    for seg in segments or ():
+        text = str(_segment_field(seg, "text", "") or "").strip()
+        tokens.append(_PLACEHOLDER if _segment_is_target(seg) else text)
+    joined = " ".join(" ".join(tokens).casefold().split())
+    return joined.rstrip(".!?")
+
+
+def skeleton_hash_for_segments(segments) -> str:
+    """SHA-256 hex of the normalized skeleton text for `segments`
+    (dicts or objects with text/is_target/part_index)."""
+    text = skeleton_text_for_segments(segments)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _profile_guess_slug(db: Session, language_id: uuid.UUID, lemma: str) -> str | None:
@@ -271,6 +314,7 @@ def persist_sentence(
         word_category_id=word_category_id,
         grammar_rule_id=grammar_rule_id,
         row_position=_sentence_row_position(db, grammar_rule_id),
+        skeleton_hash=skeleton_hash_for_segments(segments),
     )
     db.add(sentence)
     db.flush()

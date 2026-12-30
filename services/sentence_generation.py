@@ -39,7 +39,9 @@ def make_generative_sentence_generator(*, target_language_name: str, category_sl
     accepts: fn(context) -> {segments, options, wrong_sentences} (dicts).
     Context keys: kind, word_text, rule_name, target_text, targets
     ([{part_index, text, base_word}]), variation (dict of strings),
-    blueprint_text (optional design hint)."""
+    blueprint_text (optional design hint), avoid_skeletons (optional
+    [{skeleton, count}] most-used frames for this word to vary away
+    from), skeleton_attempt (optional int retry counter)."""
     chain = (model or llm).with_structured_output(GeneratedContentResult)
     slugs = ", ".join(category_slugs or []) or "(best guess)"
 
@@ -86,6 +88,19 @@ def make_generative_sentence_generator(*, target_language_name: str, category_sl
         )
         if context.get("blueprint_text"):
             prompt += f"\nExercise design hint: {context['blueprint_text']}"
+        avoid = context.get("avoid_skeletons") or []
+        avoid_texts = [
+            str(entry.get("skeleton") or "").strip()
+            for entry in avoid
+            if isinstance(entry, dict) and str(entry.get("skeleton") or "").strip()
+        ]
+        if avoid_texts:
+            prompt += (
+                "\nThese sentence frames are already overused for this word — "
+                "write a structurally different sentence (vary wording, verb, "
+                "timeframe, or details), do not reuse any of them:\n"
+                + "\n".join(f"- {text}" for text in avoid_texts)
+            )
         result = chain.invoke(prompt)
         parsed = (
             result

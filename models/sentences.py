@@ -8,12 +8,15 @@
 # row_position (Integer, not null) - the position of the sentence template in the list
 
 import uuid
-from sqlalchemy import Column, Text, Integer, ForeignKey
+from sqlalchemy import Column, Text, Integer, String, ForeignKey, Index
 from sqlalchemy.dialects.postgresql import UUID
 from database import Base
 
 class Sentence(Base):
     __tablename__ = "sentences"
+    __table_args__ = (
+        Index("ix_sentences_language_skeleton", "language_id", "skeleton_hash"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     template = Column(Text, nullable=False)
@@ -21,3 +24,4 @@ class Sentence(Base):
     word_category_id = Column(UUID(as_uuid=True), ForeignKey("word_categories.id"), nullable=False)
     grammar_rule_id = Column(UUID(as_uuid=True), ForeignKey("grammar_rules.id"), nullable=False)
     row_position = Column(Integer, nullable=False)
+    skeleton_hash = Column(String(64), nullable=True)
