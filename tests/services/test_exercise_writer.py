@@ -2952,3 +2952,89 @@ def test_sentence_table_skeleton_distinct_and_reuse(
     hashes = {s.skeleton_hash for s in db_session.query(Sentence).all()}
     # yo/tú subjects differ per row; hoy vs ayer frames differ per exercise.
     assert len(hashes) == 4
+
+
+def test_item_exercise_dedupes_across_steps_translation(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """P2: identical item-kind content under a different scenario step
+    reuses the existing exercise instead of duplicating it (content
+    hashes include the step, so the primary check misses; the
+    step-ignoring second-chance check must hit)."""
+    from crud.table_data import get_or_create_base_word, get_or_create_word_translation
+    from models.exercises import Exercise
+    from models.grammar_rule_exercise_templates import GrammarRuleExerciseTemplate
+    from models.grammar_rules import GrammarRule
+    from services.exercise_writer import write_table_exercise
+
+    step1 = _step(db_session, language_es, language_en, word_category, number=51)
+    step2 = _step(db_session, language_es, language_en, word_category, number=52)
+    mesa = get_or_create_base_word(db_session, "mesa", language_es.id, word_category.id)
+    get_or_create_word_translation(db_session, mesa.id, language_en.id, "table")
+    rule = GrammarRule(
+        name="Dedupe translations (test)", description="dedupe",
+        language_id=language_es.id, word_category_id=word_category.id,
+        canonical_rule_id=grammar_rule.canonical_rule_id,
+    )
+    db_session.add(rule)
+    db_session.commit()
+    db_session.refresh(rule)
+    db_session.add(GrammarRuleExerciseTemplate(
+        grammar_rule_id=rule.id, version=1,
+        template={"exercise_blueprints": [
+            {"kind": "translationSpelling", "example": {"items": []}},
+            {"kind": "translationMatch", "example": {"pairs": []}},
+        ]},
+    ))
+    db_session.commit()
+
+    first = write_table_exercise(db_session, mesa, rule, blueprint_index=0, step_id=step1.id)
+    assert first["created"] is True, first
+    second = write_table_exercise(db_session, mesa, rule, blueprint_index=0, step_id=step2.id)
+    assert second["created"] is False
+    assert second["exercise_id"] == first["exercise_id"]
+    assert db_session.query(Exercise).count() == 1
+
+    match1 = write_table_exercise(db_session, mesa, rule, blueprint_index=1, step_id=step1.id)
+    assert match1["created"] is True, match1
+    match2 = write_table_exercise(db_session, mesa, rule, blueprint_index=1, step_id=step2.id)
+    assert match2["created"] is False
+    assert match2["exercise_id"] == match1["exercise_id"]
+    assert db_session.query(Exercise).count() == 2
+
+
+def test_item_exercise_dedupes_across_steps_sentence_gap_choice(
+    db_session, language_es, language_en, word_category, grammar_rule
+):
+    """P2 (sentence kinds): same frame+options under another step reuses
+    the existing exercise and leaves no duplicate sentence behind."""
+    from models.exercises import Exercise
+    from models.sentences import Sentence
+    from services.exercise_writer import write_table_exercise
+
+    env = _skeleton_gap_env(
+        db_session, language_es, language_en, word_category, grammar_rule,
+        word_text="mesa", number=53,
+    )
+    other_step = _step(db_session, language_es, language_en, word_category, number=54)
+
+    def gen(context):
+        return {
+            "segments": _gap_segments("mesa"),
+            "options": ["mesa", "casa", "libro"],
+            "wrong_sentences": [],
+        }
+
+    first = write_table_exercise(
+        db_session, env["word"], env["rule"], blueprint_index=0, step_id=env["step"].id,
+        sentence_generator=gen,
+    )
+    assert first["created"] is True, first
+    second = write_table_exercise(
+        db_session, env["word"], env["rule"], blueprint_index=0, step_id=other_step.id,
+        sentence_generator=gen,
+    )
+    assert second["created"] is False
+    assert second["exercise_id"] == first["exercise_id"]
+    assert db_session.query(Exercise).count() == 1
+    assert db_session.query(Sentence).count() == 1

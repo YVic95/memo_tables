@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from graphs.category_table_config import is_light_class_slug
@@ -224,37 +224,67 @@ def _outcome_for_word(db: Session, word: BaseWord) -> tuple[str, WordStateAssess
     return (EXISTS_COMPLETE if state.is_complete else EXISTS_STUB), state
 
 
-def _lemma_candidates(db: Session, language_id: uuid.UUID, key: str) -> list[BaseWord]:
-    # Python-side casefold: SQLite lower() is ASCII-only, PG lower() is not;
-    # casefold in Python behaves identically on both. Scoped by language.
+def _lookup_index(db: Session, language_id: uuid.UUID) -> dict:
+    """Per-session casefold/accent/form indexes for one language.
+
+    The three lookup scans used to re-read every BaseWord/WordForm row
+    of the language on each call (~2s per lookup at dev-DB scale,
+    2026-12-30). The index is cached on the session (`db.info`) and
+    rebuilt whenever the word/form counts change, so rows created or
+    deleted between lookups on the same session stay visible. Known
+    stale window: in-place text edits that keep both counts constant
+    (rare; they surface at the next count-changing write or session).
+    Python-side casefold throughout: SQLite lower() is ASCII-only,
+    PG lower() is not; casefold behaves identically on both.
+    """
+    stamp = (
+        db.query(func.count(BaseWord.id))
+        .filter(BaseWord.language_id == language_id)
+        .scalar(),
+        db.query(func.count(WordForm.id)).scalar(),
+    )
+    cache = db.info.setdefault("word_lookup_index", {})
+    hit = cache.get(language_id)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
     words = db.query(BaseWord).filter(BaseWord.language_id == language_id).all()
-    return [w for w in words if w.text.casefold() == key]
-
-
-def _as_form_matches(db: Session, language_id: uuid.UUID, key: str) -> list[dict]:
-    rows = (
+    by_text: dict[str, list[BaseWord]] = {}
+    by_accent: dict[str, list[BaseWord]] = {}
+    for word in words:
+        by_text.setdefault(word.text.casefold(), []).append(word)
+        by_accent.setdefault(_accent_fold(word.text), []).append(word)
+    by_form: dict[str, list[dict]] = {}
+    for form, word, assignment in (
         db.query(WordForm, BaseWord, WordRuleAssignment)
         .join(WordRuleAssignment, WordForm.word_rule_assignment_id == WordRuleAssignment.id)
         .join(BaseWord, WordRuleAssignment.base_word_id == BaseWord.id)
         .filter(BaseWord.language_id == language_id)
         .all()
-    )
-    return [
-        {"word_form": form, "base_word": word, "assignment": assignment}
-        for form, word, assignment in rows
-        if form.form.casefold() == key
-    ]
+    ):
+        by_form.setdefault(form.form.casefold(), []).append(
+            {"word_form": form, "base_word": word, "assignment": assignment}
+        )
+    index = {"by_text": by_text, "by_form": by_form, "by_accent": by_accent}
+    cache[language_id] = (stamp, index)
+    return index
+
+
+def _lemma_candidates(db: Session, language_id: uuid.UUID, key: str) -> list[BaseWord]:
+    return list(_lookup_index(db, language_id)["by_text"].get(key, ()))
+
+
+def _as_form_matches(db: Session, language_id: uuid.UUID, key: str) -> list[dict]:
+    return list(_lookup_index(db, language_id)["by_form"].get(key, ()))
 
 
 def _accent_folded_candidates(
     db: Session, language_id: uuid.UUID, key: str, exclude_ids: set[uuid.UUID]
 ) -> list[BaseWord]:
     folded_key = _accent_fold(key)
-    words = db.query(BaseWord).filter(BaseWord.language_id == language_id).all()
     return [
         w
-        for w in words
-        if w.id not in exclude_ids and _accent_fold(w.text) == folded_key
+        for w in _lookup_index(db, language_id)["by_accent"].get(folded_key, ())
+        if w.id not in exclude_ids
     ]
 
 
@@ -356,6 +386,33 @@ def _lookup(
         return result
 
     # 2. Known inflected form -> its base word (lemma-first, §11.4).
+    # With a category hint, only forms of the hinted category resolve: a
+    # typed lemma that merely coincides with another category's stored
+    # form (noun *parte* vs verb *partir*'s form) must fall through to
+    # NOT_FOUND so classification judges the typed lemma, instead of
+    # redirecting the run to the other category's word (2026-12-30 F1).
+    # The unhinted path below is unchanged.
+    if word_category_id is not None:
+        in_category = {
+            m["base_word"].id: m["base_word"]
+            for m in form_matches
+            if m["base_word"].word_category_id == word_category_id
+        }
+        if len(in_category) == 1:
+            word = next(iter(in_category.values()))
+            result.base_word = word
+            result.outcome = EXISTS_AS_FORM
+            result.state = assess_word_state(db, word)
+            return result
+        if len(in_category) > 1:
+            result.candidates = list(in_category.values())
+            result.outcome = AMBIGUOUS
+            return result
+        # No exact row and no in-category form: NOT_FOUND even when other
+        # categories hold lemma/form rows — the hint already
+        # disambiguated the request (incl. same-category sense misses,
+        # which classify fresh rather than blocking as AMBIGUOUS).
+        return result
     form_words = {m["base_word"].id: m["base_word"] for m in form_matches}
     if len(form_words) == 1:
         word = next(iter(form_words.values()))

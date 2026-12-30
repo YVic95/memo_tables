@@ -141,8 +141,21 @@ def run_word_ingestion_events(
         # decider. Legacy stubs without a stored report have an untrusted
         # filed category: force the classify stage even though a slug
         # exists (the hint/filed category must not short-circuit it).
+        # Exception (2026-12-30 batch 2): a stored NON-confident report
+        # is re-classified fresh when the caller retries with gloss or
+        # context — otherwise the retry reproduces the stored
+        # probabilities verbatim and the word can never be unparked.
+        # Without gloss/context the stored verdict (made in sentence
+        # context at stub creation) stays authoritative.
         if lookup.base_word is not None:
             stored, has_stub_task = _stored_stub_classification(db, lookup.base_word.id)
+            if (
+                stored is not None
+                and stored.get("status") != "confident"
+                and (request.get("gloss") or request.get("context_sentence"))
+            ):
+                stored = None
+                has_stub_task = True
             if stored is not None:
                 classification = stored
                 slug = stored["primary_slug"]

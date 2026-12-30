@@ -1728,6 +1728,148 @@ def _form_for_text(db: Session, word: BaseWord, text: str):
     return None, other
 
 
+def _item_dedupe_key(content: dict) -> str:
+    """Content hash ignoring scenario_step_id (P2): identical item-kind
+    content generated for two different steps is one exercise, not a
+    per-step duplicate. The stored content_hash still includes the
+    step (fan-out semantics for the primary key); this key only drives
+    the second-chance reuse check in _find_identical_item_exercise."""
+    stripped = {k: v for k, v in content.items() if k != "scenario_step_id"}
+    return compute_content_hash(stripped)
+
+
+def _stored_item_dedupe_key(db: Session, exercise: Exercise) -> str | None:
+    """Reconstruct _item_dedupe_key's preimage from a stored item
+    exercise's rows (mirrors the content dicts built in
+    _write_item_exercise kind by kind), or None if not reconstructible."""
+    kind = exercise.kind
+    base: dict = {"kind": kind, "grammar_rule_id": str(exercise.grammar_rule_id)}
+    if kind == "translationMatch":
+        pairs = (
+            db.query(ExercisePair)
+            .filter_by(exercise_id=exercise.id)
+            .order_by(ExercisePair.position)
+            .all()
+        )
+        if not pairs:
+            return None
+        base["base_word_id"] = str(pairs[0].base_word_id)
+        base["pairs"] = [
+            {"word": p.word_snapshot, "translation": p.translation_snapshot} for p in pairs
+        ]
+        return _item_dedupe_key(base)
+
+    items = (
+        db.query(ExerciseItem)
+        .filter_by(exercise_id=exercise.id)
+        .order_by(ExerciseItem.position)
+        .all()
+    )
+    if not items:
+        return None
+
+    def _options(item):
+        return [
+            o.text
+            for o in db.query(ExerciseItemOption)
+            .filter_by(item_id=item.id)
+            .order_by(ExerciseItemOption.position)
+            .all()
+        ]
+
+    def _target_word_id(item):
+        seg = db.get(SentenceSegment, item.target_segment_id) if item.target_segment_id else None
+        return str(seg.base_word_id) if seg else None
+
+    if kind in ("translationSpelling", "translationChoice"):
+        if items[0].prompt_base_word_id is None:
+            return None
+        base["base_word_id"] = str(items[0].prompt_base_word_id)
+        base["items"] = [
+            {
+                "prompt_text": item.prompt_text,
+                "answer_text": item.answer_text,
+                "options": _options(item),
+            }
+            for item in items
+        ]
+    elif kind == "sentenceGapChoice":
+        sentence = db.get(Sentence, items[0].prompt_sentence_id)
+        word_id = _target_word_id(items[0])
+        if sentence is None or word_id is None:
+            return None
+        base["base_word_id"] = word_id
+        base["sentence"] = sentence.template
+        base["options"] = _options(items[0])
+    elif kind == "sentenceGapLetters":
+        sentence = db.get(Sentence, items[0].prompt_sentence_id)
+        word_id = _target_word_id(items[0])
+        if sentence is None or word_id is None:
+            return None
+        base["base_word_id"] = word_id
+        base["sentence"] = sentence.template
+        base["answer_text"] = items[0].answer_text
+    elif kind == "correctError":
+        sentence = db.get(Sentence, items[0].correct_sentence_id)
+        word_id = _target_word_id(items[0])
+        if sentence is None or word_id is None:
+            return None
+        base["base_word_id"] = word_id
+        base["sentence"] = sentence.template
+        base["wrong_sentences"] = [
+            o.text
+            for o in db.query(ExerciseItemOption)
+            .filter_by(item_id=items[0].id)
+            .order_by(ExerciseItemOption.position)
+            .all()
+            if o.sentence_id is None
+        ]
+    else:
+        return None
+    return _item_dedupe_key(base)
+
+
+def _find_identical_item_exercise(db: Session, word, rule, kind, dedupe_key: str):
+    """Existing item exercise (rule, kind, any step) linked to `word`
+    whose reconstructed step-ignoring content matches, or None.
+    Second-chance reuse after the content_hash miss, mirroring
+    _find_identical_table_exercise for the table family."""
+    if not dedupe_key:
+        return None
+    linked_ids: set = set()
+    linked_ids.update(
+        row[0]
+        for row in db.query(ExercisePair.exercise_id)
+        .filter_by(base_word_id=word.id)
+        .all()
+    )
+    linked_ids.update(
+        row[0]
+        for row in db.query(ExerciseItem.exercise_id)
+        .filter(ExerciseItem.prompt_base_word_id == word.id)
+        .all()
+    )
+    linked_ids.update(
+        row[0]
+        for row in db.query(ExerciseItem.exercise_id)
+        .join(SentenceSegment, SentenceSegment.id == ExerciseItem.target_segment_id)
+        .filter(SentenceSegment.base_word_id == word.id)
+        .all()
+    )
+    if not linked_ids:
+        return None
+    candidates = (
+        db.query(Exercise)
+        .filter_by(grammar_rule_id=rule.id, kind=kind)
+        .filter(Exercise.id.in_(linked_ids))
+        .all()
+    )
+    for existing in candidates:
+        if _stored_item_dedupe_key(db, existing) == dedupe_key:
+            return existing
+    return None
+
+
 def _write_item_exercise(
     db: Session,
     word: BaseWord,
@@ -2046,6 +2188,21 @@ def _write_item_exercise(
             "exercise_id": str(existing.id),
             "status": existing.status,
             "content_hash": content_hash,
+            "cells": 0,
+        }
+    # P2 second chance: identical content under a different step reuses
+    # (translation kinds duplicated per step otherwise). Rollback drops
+    # any sentence persisted above for this call.
+    identical_item = _find_identical_item_exercise(
+        db, word, rule, kind, _item_dedupe_key(content)
+    )
+    if identical_item is not None:
+        db.rollback()
+        return {
+            "created": False,
+            "exercise_id": str(identical_item.id),
+            "status": identical_item.status,
+            "content_hash": identical_item.content_hash,
             "cells": 0,
         }
 
