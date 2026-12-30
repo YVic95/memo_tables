@@ -222,6 +222,25 @@ def test_relationship_explorer_reads_live_database_records():
             exercise_id=learner.id, row_axis_id=row_axis.id,
             column_axis_id=column_axis.id, value="casas",
         ))
+        # Sentence-occurrence regression: word detail must return ALL segments
+        # of sentences containing the word, not just this word's tokens.
+        from models.sentences import Sentence
+        from models.sentence_segments import SentenceSegment
+
+        sentence = Sentence(
+            template="La casa es buena.",
+            language_id=spanish.id,
+            word_category_id=category.id,
+            grammar_rule_id=grammar_rule.id,
+            row_position=0,
+        )
+        db_session.add(sentence)
+        db_session.flush()
+        db_session.add_all([
+            SentenceSegment(sentence_id=sentence.id, position=0, text="La", base_word_id=stub_word.id),
+            SentenceSegment(sentence_id=sentence.id, position=1, text="casa", base_word_id=word.id),
+            SentenceSegment(sentence_id=sentence.id, position=2, text="es buena.", base_word_id=stub_word.id),
+        ])
         db_session.commit()
 
         word_detail = client.get(
@@ -238,6 +257,10 @@ def test_relationship_explorer_reads_live_database_records():
         assert full[0]["cells"][0]["value"] == "casas"
         assert full[0]["cells"][0]["row_label"] == "plural"
         assert "words" not in full[0]
+        occurrences = word_detail.json()["sentenceSegments"]
+        assert len(occurrences) == 1
+        assert occurrences[0]["template"] == "La casa es buena."
+        assert [s["text"] for s in occurrences[0]["segments"]] == ["La", "casa", "es buena."]
 
         exercise_detail = client.get(
             f"/api/admin/exercise-relationships/detail?type=exercise&id={learner.id}"
